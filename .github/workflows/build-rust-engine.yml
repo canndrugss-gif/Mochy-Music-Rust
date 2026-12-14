@@ -1,0 +1,56 @@
+name: Build Rust engine library
+
+# Builds libmochy_engine.so from rust-engine/ and commits it into
+# app/src/main/jniLibs/arm64-v8a/ so a plain Gradle build works
+# without a local Rust toolchain. AI-assisted workflow.
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - "rust-engine/**"
+      - ".github/workflows/build-rust-engine.yml"
+
+permissions:
+  contents: write
+
+concurrency:
+  group: build-rust-engine
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust Android target
+        run: rustup target add aarch64-linux-android
+
+      - name: Install cargo-ndk
+        run: cargo install cargo-ndk --locked
+
+      - name: Set up NDK
+        uses: nttld/setup-ndk@v1
+        with:
+          ndk-version: r27
+          add-to-path: false
+
+      - name: Build engine library
+        working-directory: rust-engine
+        run: cargo ndk -t arm64-v8a build --release --locked
+
+      - name: Commit library into jniLibs
+        run: |
+          mkdir -p app/src/main/jniLibs/arm64-v8a
+          cp rust-engine/target/aarch64-linux-android/release/libmochy_engine.so \
+             app/src/main/jniLibs/arm64-v8a/libmochy_engine.so
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add app/src/main/jniLibs/arm64-v8a/libmochy_engine.so
+          if git diff --cached --quiet; then
+            echo "Library unchanged, nothing to commit."
+          else
+            git commit -m "build(rust): update libmochy_engine.so from rust-engine sources"
+            git push
+          fi
