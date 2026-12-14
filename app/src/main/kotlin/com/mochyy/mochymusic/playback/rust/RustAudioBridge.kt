@@ -475,10 +475,14 @@ class RustAudioBridge(
                 return@launch
             }
             if (!isActive || released || mediaId != mirroredMediaId) return@launch
+            var openError: String? = null
             val info = runCatching { e.open(deck, source) }
-                .onFailure { Timber.tag(TAG).w(it, "deck %s could not open %s", deck.name, mediaId) }
+                .onFailure {
+                    Timber.tag(TAG).w(it, "deck %s could not open %s", deck.name, mediaId)
+                    openError = it.message ?: it.javaClass.simpleName
+                }
                 .getOrNull() ?: run {
-                    failAudible(mediaId, "deck open failed")
+                    failAudible(mediaId, "deck open failed: $openError")
                     return@launch
                 }
             runCatching {

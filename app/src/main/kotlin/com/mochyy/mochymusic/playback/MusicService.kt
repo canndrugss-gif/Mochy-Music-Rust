@@ -1005,6 +1005,51 @@ class MusicService :
         return wrapped
     }
 
+
+    /** Append a rust fallback note to Download/mochy-rust-fallback-log.txt so it can be opened in any text editor. */
+    private fun saveRustFallbackLog(mediaId: String, why: String, positionMs: Long) {
+        runCatching {
+            val stamp = java.text.SimpleDateFormat("yyyy-MM-dd HH:mm:ss", java.util.Locale.US)
+                .format(java.util.Date())
+            val title = currentSong.value?.song?.title ?: mediaId
+            val line = "[$stamp] $title ($mediaId) at ${positionMs}ms: $why\n"
+            if (android.os.Build.VERSION.SDK_INT >= 29) {
+                val resolver = contentResolver
+                val collection = android.provider.MediaStore.Downloads.EXTERNAL_CONTENT_URI
+                val existing = resolver.query(
+                    collection,
+                    arrayOf(android.provider.MediaStore.MediaColumns._ID),
+                    "${android.provider.MediaStore.MediaColumns.DISPLAY_NAME} = ?",
+                    arrayOf("mochy-rust-fallback-log.txt"),
+                    null,
+                )?.use { cursor ->
+                    if (cursor.moveToFirst()) {
+                        android.content.ContentUris.withAppendedId(collection, cursor.getLong(0))
+                    } else null
+                }
+                val uri = existing ?: resolver.insert(
+                    collection,
+                    android.content.ContentValues().apply {
+                        put(android.provider.MediaStore.MediaColumns.DISPLAY_NAME, "mochy-rust-fallback-log.txt")
+                        put(android.provider.MediaStore.MediaColumns.MIME_TYPE, "text/plain")
+                        put(
+                            android.provider.MediaStore.MediaColumns.RELATIVE_PATH,
+                            android.os.Environment.DIRECTORY_DOWNLOADS,
+                        )
+                    },
+                )
+                if (uri != null) {
+                    resolver.openOutputStream(uri, "wa")?.use { it.write(line.toByteArray()) }
+                }
+            } else {
+                val dir = getExternalFilesDir(android.os.Environment.DIRECTORY_DOWNLOADS)
+                if (dir != null) {
+                    java.io.File(dir, "mochy-rust-fallback-log.txt").appendText(line)
+                }
+            }
+        }
+    }
+
     private fun trimServiceCaches() {
         val now = System.currentTimeMillis()
         val keepIds = HashSet<String>(4)
@@ -1910,9 +1955,10 @@ class MusicService :
             Timber.tag("RustEngine").w("reloading %s on media3 at %d ms after rust fallback", mediaId, position)
             android.widget.Toast.makeText(
                 this@MusicService,
-                "Rust fallback ke Media3: $why",
-                android.widget.Toast.LENGTH_SHORT,
+                "Rust fallback ke Media3: $why (log di Download)",
+                android.widget.Toast.LENGTH_LONG,
             ).show()
+            scope.launch(Dispatchers.IO) { saveRustFallbackLog(mediaId, why, position) }
             player.replaceMediaItem(index, item)
             player.seekTo(index, position)
             player.prepare()

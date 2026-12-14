@@ -1030,7 +1030,7 @@ fn open_source(
             if let Some(path) = fetcher.cache().cached_path(url) {
                 Decoder::open_path(&path)
             } else {
-                let source = fetcher.open_streaming(url, &hdrs)?;
+                let source = fetcher.open_range(url, &hdrs)?;
                 Decoder::open_source(Box::new(source), None)
             }
         }

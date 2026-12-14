@@ -323,3 +323,166 @@ impl StreamFetcher {
         Ok(GrowingSource { file, pos: 0, state })
     }
 }
+
+/// HTTP Range media source: reads fetch 256 KB windows on demand, so a
+/// decoder probing the container index at the end of the file gets those
+/// bytes directly instead of waiting for a sequential download to arrive
+/// there (phone report 2026-12-14, deck open timed out at 60s).
+pub struct RangeSource {
+    agent: ureq::Agent,
+    url: String,
+    headers: Vec<(String, String)>,
+    pos: u64,
+    total: Option<u64>,
+    chunk: Vec<u8>,
+    chunk_start: u64,
+}
+
+const RANGE_CHUNK: u64 = 256 * 1024;
+
+impl RangeSource {
+    fn fetch_window(&mut self, start: u64) -> std::io::Result<()> {
+        let end = start + RANGE_CHUNK - 1;
+        let mut request = self
+            .agent
+            .get(&self.url)
+            .header("Range", format!("bytes={start}-{end}"));
+        for (name, value) in &self.headers {
+            request = request.header(name.as_str(), value.as_str());
+        }
+        let response = request
+            .call()
+            .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, format!("range GET: {e}")))?;
+        let status = response.status().as_u16();
+        if status >= 400 {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::Other,
+                format!("range GET status {status}"),
+            ));
+        }
+        if let Some(range) = response
+            .headers()
+            .get("content-range")
+            .and_then(|v| v.to_str().ok())
+        {
+            // bytes start-end/total
+            if let Some(total) = range.rsplit('/').next().and_then(|t| t.parse::<u64>().ok()) {
+                self.total = Some(total);
+            }
+        } else if let Some(len) = response
+            .headers()
+            .get("content-length")
+            .and_then(|v| v.to_str().ok())
+            .and_then(|v| v.parse::<u64>().ok())
+        {
+            if status == 200 {
+                self.total = Some(len);
+            }
+        }
+        let mut reader = response.into_body().into_reader();
+        let mut buf = Vec::new();
+        if status == 200 && start > 0 {
+            // server ignored the range: skip to the wanted offset
+            use std::io::Read as _;
+            let mut remaining = start;
+            let mut skip = vec![0u8; 64 * 1024];
+            while remaining > 0 {
+                let want = remaining.min(skip.len() as u64) as usize;
+                let n = reader.read(&mut skip[..want])?;
+                if n == 0 {
+                    break;
+                }
+                remaining -= n as u64;
+            }
+        }
+        use std::io::Read as _;
+        reader
+            .by_ref()
+            .take(RANGE_CHUNK)
+            .read_to_end(&mut buf)?;
+        self.chunk = buf;
+        self.chunk_start = start;
+        Ok(())
+    }
+
+    fn ensure_total(&mut self) -> std::io::Result<()> {
+        if self.total.is_none() {
+            let keep = self.pos;
+            self.fetch_window(0)?;
+            self.pos = keep;
+        }
+        Ok(())
+    }
+}
+
+impl std::io::Read for RangeSource {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        if let Some(total) = self.total {
+            if self.pos >= total {
+                return Ok(0);
+            }
+        }
+        let in_chunk = self.pos >= self.chunk_start
+            && self.pos < self.chunk_start + self.chunk.len() as u64;
+        if !in_chunk {
+            self.fetch_window(self.pos)?;
+            if self.chunk.is_empty() {
+                return Ok(0);
+            }
+        }
+        let offset = (self.pos - self.chunk_start) as usize;
+        let available = &self.chunk[offset..];
+        let n = available.len().min(buf.len());
+        buf[..n].copy_from_slice(&available[..n]);
+        self.pos += n as u64;
+        Ok(n)
+    }
+}
+
+impl std::io::Seek for RangeSource {
+    fn seek(&mut self, pos: std::io::SeekFrom) -> std::io::Result<u64> {
+        let target = match pos {
+            std::io::SeekFrom::Start(n) => n as i64,
+            std::io::SeekFrom::Current(n) => self.pos as i64 + n,
+            std::io::SeekFrom::End(n) => {
+                self.ensure_total()?;
+                self.total.unwrap_or(0) as i64 + n
+            }
+        };
+        if target < 0 {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "seek before start",
+            ));
+        }
+        self.pos = target as u64;
+        Ok(self.pos)
+    }
+}
+
+impl symphonia::core::io::MediaSource for RangeSource {
+    fn is_seekable(&self) -> bool {
+        true
+    }
+    fn byte_len(&self) -> Option<u64> {
+        self.total
+    }
+}
+
+impl StreamFetcher {
+    pub fn open_range(
+        &self,
+        url: &str,
+        headers: &[(String, String)],
+    ) -> EngineResult<RangeSource> {
+        Ok(RangeSource {
+            agent: self.agent.clone(),
+            url: url.to_string(),
+            headers: headers.to_vec(),
+            pos: 0,
+            total: None,
+            chunk: Vec::new(),
+            chunk_start: 0,
+        })
+    }
+}
