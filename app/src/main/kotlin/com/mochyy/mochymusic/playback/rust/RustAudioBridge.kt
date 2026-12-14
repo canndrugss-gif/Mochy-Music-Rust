@@ -198,10 +198,22 @@ class RustAudioBridge(
         }
 
         override fun onPlaybackParametersChanged(playbackParameters: androidx.media3.common.PlaybackParameters) {
-            // speed/pitch is not in rust yet; a non-1x rate would desync the decks
-            // from media3's clock, so hand the sound back until it returns to 1x
-            if (playbackParameters.speed != 1f || playbackParameters.pitch != 1f) {
-                if (mirroredMediaId.isNotEmpty()) failAudible(mirroredMediaId, "speed/pitch not 1x")
+            // speed/pitch is not in rust yet; a lasting non-1x rate would desync
+            // the decks from media3's clock, so hand the sound back. brief changes
+            // are the crossmix tempo ramp and hold-to-skip, those return to 1x on
+            // their own and must not kill the rust path mid-transition
+            if (playbackParameters.speed == 1f && playbackParameters.pitch == 1f) return
+            val mediaId = mirroredMediaId
+            if (mediaId.isEmpty()) return
+            scope.launch {
+                delay(3_000L)
+                val player = attachedPlayer ?: return@launch
+                val now = player.playbackParameters
+                if ((now.speed != 1f || now.pitch != 1f) && mirroredMediaId == mediaId &&
+                    crossmixStartedFor.isEmpty()
+                ) {
+                    failAudible(mediaId, "speed/pitch not 1x")
+                }
             }
         }
 

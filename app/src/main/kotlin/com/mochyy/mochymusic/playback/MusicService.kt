@@ -1908,6 +1908,11 @@ class MusicService :
             val position = player.currentPosition
             val playWhenReady = player.playWhenReady
             Timber.tag("RustEngine").w("reloading %s on media3 at %d ms after rust fallback", mediaId, position)
+            android.widget.Toast.makeText(
+                this@MusicService,
+                "Rust fallback ke Media3",
+                android.widget.Toast.LENGTH_SHORT,
+            ).show()
             player.replaceMediaItem(index, item)
             player.seekTo(index, position)
             player.prepare()
