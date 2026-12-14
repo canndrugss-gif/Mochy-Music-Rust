@@ -1025,8 +1025,14 @@ fn open_source(
                 .iter()
                 .map(|h| (h.name.clone(), h.value.clone()))
                 .collect();
-            let path = fetcher.fetch_to_cache(url, &hdrs)?;
-            Decoder::open_path(&path)
+            // decode while downloading; waiting for the whole throttled
+            // youtube file first timed out and delayed takeover
+            if let Some(path) = fetcher.cache().cached_path(url) {
+                Decoder::open_path(&path)
+            } else {
+                let source = fetcher.open_streaming(url, &hdrs)?;
+                Decoder::open_source(Box::new(source), None)
+            }
         }
     }
 }

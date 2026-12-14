@@ -173,6 +173,23 @@ impl CacheManager {
         Ok(final_path)
     }
 
+    pub fn part_path(&self, url: &str) -> PathBuf {
+        self.dir.join(format!("{}.part", CacheManager::key_for(url)))
+    }
+
+    /// Promote a finished .part download into the cache index.
+    pub fn finalize_part(&self, url: &str, total: u64) {
+        let key = CacheManager::key_for(url);
+        let final_path = self.dir.join(&key);
+        let part_path = self.dir.join(format!("{key}.part"));
+        if fs::rename(&part_path, &final_path).is_ok() {
+            if let Ok(mut index) = self.index.lock() {
+                index.insert(key, Entry { path: final_path, size: total, last_used: SystemTime::now() });
+            }
+            self.evict();
+        }
+    }
+
     /// Drop least-recently-used files until the cache fits its cap.
     fn evict(&self) {
         let Ok(mut index) = self.index.lock() else {

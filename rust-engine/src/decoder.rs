@@ -74,7 +74,7 @@ impl Decoder {
         Decoder::open_source(Box::new(Cursor::new(bytes)), ext)
     }
 
-    fn open_source(source: Box<dyn MediaSource>, ext_hint: Option<&str>) -> EngineResult<Decoder> {
+    pub fn open_source(source: Box<dyn MediaSource>, ext_hint: Option<&str>) -> EngineResult<Decoder> {
         let mss = MediaSourceStream::new(source, Default::default());
 
         let mut hint = Hint::new();
