@@ -70,7 +70,7 @@ class RustAudioBridge(
     /** the current song's normalization boost in dB, 0 when off */
     private val normalizeBoostDb: () -> Float = { 0f },
     /** rust could not make this song audible; the service reloads it on media3 for real */
-    private val onAudibleFallback: (String) -> Unit = {},
+    private val onAudibleFallback: (String, String) -> Unit = { _, _ -> },
 ) {
     companion object {
         private const val TAG = "RustEngine"
@@ -124,7 +124,7 @@ class RustAudioBridge(
         releaseOutputTakeover()
         if (first) {
             Timber.tag(TAG).w("rust fallback to media3 for %s: %s", mediaId, why)
-            onAudibleFallback(mediaId)
+            onAudibleFallback(mediaId, why)
         }
     }
 
@@ -194,26 +194,6 @@ class RustAudioBridge(
                         if (mixing) e.pause(incoming)
                     }
                 }.onFailure { Timber.tag(TAG).w(it, "deck %s play/pause mirror failed", deck.name) }
-            }
-        }
-
-        override fun onPlaybackParametersChanged(playbackParameters: androidx.media3.common.PlaybackParameters) {
-            // speed/pitch is not in rust yet; a lasting non-1x rate would desync
-            // the decks from media3's clock, so hand the sound back. brief changes
-            // are the crossmix tempo ramp and hold-to-skip, those return to 1x on
-            // their own and must not kill the rust path mid-transition
-            if (playbackParameters.speed == 1f && playbackParameters.pitch == 1f) return
-            val mediaId = mirroredMediaId
-            if (mediaId.isEmpty()) return
-            scope.launch {
-                delay(3_000L)
-                val player = attachedPlayer ?: return@launch
-                val now = player.playbackParameters
-                if ((now.speed != 1f || now.pitch != 1f) && mirroredMediaId == mediaId &&
-                    crossmixStartedFor.isEmpty()
-                ) {
-                    failAudible(mediaId, "speed/pitch not 1x")
-                }
             }
         }
 
@@ -477,7 +457,11 @@ class RustAudioBridge(
                     mediaId,
                     skipReason(stream),
                 )
-                failAudible(mediaId, skipReason(stream))
+                // dash/hls/drm keep their real media3 source, so no reload is
+                // needed; just park rust for this song
+                synchronized(failedMediaIds) { failedMediaIds.add(mediaId) }
+                releaseOutputTakeover()
+                Timber.tag(TAG).d("rust parked for %s: %s", mediaId, skipReason(stream))
                 return@launch
             }
             if (!isActive || released || mediaId != mirroredMediaId) return@launch

@@ -1899,7 +1899,7 @@ class MusicService :
     // media3 loads those for real instead of the silence source (audit fix)
     private val rustFallbackIds = java.util.Collections.synchronizedSet(mutableSetOf<String>())
 
-    private fun onRustAudibleFallback(mediaId: String) {
+    private fun onRustAudibleFallback(mediaId: String, why: String = "") {
         if (!rustFallbackIds.add(mediaId)) return
         Handler(Looper.getMainLooper()).post {
             val item = player.currentMediaItem ?: return@post
@@ -1910,7 +1910,7 @@ class MusicService :
             Timber.tag("RustEngine").w("reloading %s on media3 at %d ms after rust fallback", mediaId, position)
             android.widget.Toast.makeText(
                 this@MusicService,
-                "Rust fallback ke Media3",
+                "Rust fallback ke Media3: $why",
                 android.widget.Toast.LENGTH_SHORT,
             ).show()
             player.replaceMediaItem(index, item)
@@ -1942,7 +1942,7 @@ class MusicService :
                             equalizerService = equalizerService,
                             audioFxService = audioFx,
                             normalizeBoostDb = { playerTrackLevels[player]?.boostDb ?: 0f },
-                            onAudibleFallback = { mediaId -> onRustAudibleFallback(mediaId) },
+                            onAudibleFallback = { mediaId, why -> onRustAudibleFallback(mediaId, why) },
                         ).also { it.start() }
                     }
                 } else {
