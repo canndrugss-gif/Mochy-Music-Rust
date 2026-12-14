@@ -1935,7 +1935,22 @@ class MusicService :
                             crossmixDurationMs = { if (crossfadeEnabled) crossfadeDuration.toLong() else 0L },
                             resolveStream = { item ->
                                 playingStreams[item.mediaId]
-                                    ?: (deviceStream(item) ?: routeStream(item.mediaId)).also { stream ->
+                                    ?: (deviceStream(item) ?: routeStream(item.mediaId)
+                                        // youtube routing returns null by design; the real
+                                        // url is resolved inside media3's data source, so
+                                        // ask the catalog directly for the rust engine
+                                        ?: if (item.mediaId.startsWith("LOCAL_")) null else
+                                            CatalogBackend.resolveAudioStream(
+                                                videoId = item.mediaId,
+                                                quality = streamQuality.name,
+                                                networkMetered = connectivityManager.isActiveNetworkMetered,
+                                            ).getOrNull()?.let { data ->
+                                                com.mochyy.mochymusic.playback.custom.CustomStreamResult(
+                                                    streamUrl = data.streamUrl,
+                                                    source = "YouTube Music",
+                                                    headers = data.headers,
+                                                )
+                                            }).also { stream ->
                                         if (stream != null) playingStreams[item.mediaId] = stream
                                     }
                             },

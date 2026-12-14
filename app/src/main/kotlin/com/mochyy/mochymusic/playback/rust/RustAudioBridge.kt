@@ -452,8 +452,11 @@ class RustAudioBridge(
                     ?.let { item -> runCatching { resolveStream(item) }.getOrNull() }
                 ?: awaitResolvedStream(mediaId, STREAM_RESOLVE_TIMEOUT_MS)
             if (stream == null) {
-                Timber.tag(TAG).d("no stream for %s, deck %s idle", mediaId, deck.name)
-                failAudible(mediaId, "stream never resolved")
+                // media3 has the real source when routing returned null (youtube),
+                // so park rust quietly instead of reloading (audit 2026-12-14)
+                Timber.tag(TAG).d("no stream for %s, deck %s parked, media3 keeps the sound", mediaId, deck.name)
+                synchronized(failedMediaIds) { failedMediaIds.add(mediaId) }
+                releaseOutputTakeover()
                 return@launch
             }
             val source = engineSourceOf(stream)
@@ -791,7 +794,7 @@ class RustAudioBridge(
                 when {
                     // dash and hls come as many small pieces and drm needs the system cdm; Media3 keeps those
                     stream.isDash || stream.isHls || stream.widevineLicense != null || stream.decryptionKey != null -> null
-                    else -> AudioSource.Url(url, emptyList())
+                    else -> AudioSource.Url(url, stream.headers.map { (k, v) -> com.mochyy.mochymusic.rust.HttpHeader(k, v) })
                 }
             else -> null
         }
