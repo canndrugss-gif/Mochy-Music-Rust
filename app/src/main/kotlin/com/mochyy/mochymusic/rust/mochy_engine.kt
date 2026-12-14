@@ -779,6 +779,8 @@ internal object IntegrityCheckingUniffiLib {
     }
 
     internal fun ensureInitialized() = Unit
+    external fun uniffi_mochy_engine_checksum_method_mochyengine_analyze_beats(
+    ): Int
     external fun uniffi_mochy_engine_checksum_method_mochyengine_cache_stats(
     ): Int
     external fun uniffi_mochy_engine_checksum_method_mochyengine_clear_cache(
@@ -879,6 +881,8 @@ internal object UniffiLib {
     ): Unit
     external fun uniffi_mochy_engine_fn_constructor_mochyengine_new(`cacheDir`: RustBuffer.ByValue,`sampleRate`: Int,`channels`: Byte,uniffi_out_err: Pointer, 
     ): Long
+    external fun uniffi_mochy_engine_fn_method_mochyengine_analyze_beats(`ptr`: Long,`source`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    ): RustBuffer.ByValue
     external fun uniffi_mochy_engine_fn_method_mochyengine_cache_stats(`ptr`: Long,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
     external fun uniffi_mochy_engine_fn_method_mochyengine_clear_cache(`ptr`: Long,uniffi_out_err: Pointer, 
@@ -1060,6 +1064,9 @@ private fun uniffiCheckContractApiVersion(lib: IntegrityCheckingUniffiLib) {
 }
 @Suppress("UNUSED_PARAMETER")
 private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
+    if ((lib.uniffi_mochy_engine_checksum_method_mochyengine_analyze_beats() and 0xFFFF) != 24051) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if ((lib.uniffi_mochy_engine_checksum_method_mochyengine_cache_stats() and 0xFFFF) != 5330) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
@@ -1102,7 +1109,7 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_mochy_engine_checksum_method_mochyengine_position_ms() and 0xFFFF) != 34084) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_mochy_engine_checksum_method_mochyengine_preload_next() and 0xFFFF) != 41372) {
+    if ((lib.uniffi_mochy_engine_checksum_method_mochyengine_preload_next() and 0xFFFF) != 33081) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_mochy_engine_checksum_method_mochyengine_pump_frames() and 0xFFFF) != 17452) {
@@ -1653,6 +1660,14 @@ public object FfiConverterString: FfiConverter<String, RustBuffer.ByValue> {
 
 public interface MochyEngineInterface {
     
+    /**
+     * Pre-buffer the next song's stream into the disk cache on a background
+     * thread; `on_preload_ready` fires when it is done.
+     * Estimate the beat grid of a source from its cached copy, for
+     * beat-aligned crossmix. Blocking: call off the main thread.
+     */
+    fun `analyzeBeats`(`source`: AudioSource): BeatAnalysis?
+    
     fun `cacheStats`(): CacheStats
     
     fun `clearCache`()
@@ -1700,10 +1715,6 @@ public interface MochyEngineInterface {
     
     fun `positionMs`(`deck`: Deck): kotlin.ULong
     
-    /**
-     * Pre-buffer the next song's stream into the disk cache on a background
-     * thread; `on_preload_ready` fires when it is done.
-     */
     fun `preloadNext`(`url`: kotlin.String, `headers`: List<HttpHeader>)
     
     /**
@@ -1886,6 +1897,27 @@ open class MochyEngine: Disposable, AutoCloseable, MochyEngineInterface
             }
         }
     }
+
+    
+    /**
+     * Pre-buffer the next song's stream into the disk cache on a background
+     * thread; `on_preload_ready` fires when it is done.
+     * Estimate the beat grid of a source from its cached copy, for
+     * beat-aligned crossmix. Blocking: call off the main thread.
+     */
+    @Throws(EngineException::class)override fun `analyzeBeats`(`source`: AudioSource): BeatAnalysis? {
+            return FfiConverterOptionalTypeBeatAnalysis.lift(
+    callWithHandle {
+    uniffiRustCallWithError(EngineException) { _status ->
+    UniffiLib.uniffi_mochy_engine_fn_method_mochyengine_analyze_beats(
+        it,
+        
+        FfiConverterTypeAudioSource.lower(`source`),_status)
+}
+    }
+    )
+    }
+    
 
     override fun `cacheStats`(): CacheStats {
             return FfiConverterTypeCacheStats.lift(
@@ -2099,11 +2131,7 @@ open class MochyEngine: Disposable, AutoCloseable, MochyEngineInterface
     }
     
 
-    
-    /**
-     * Pre-buffer the next song's stream into the disk cache on a background
-     * thread; `on_preload_ready` fires when it is done.
-     */override fun `preloadNext`(`url`: kotlin.String, `headers`: List<HttpHeader>)
+    override fun `preloadNext`(`url`: kotlin.String, `headers`: List<HttpHeader>)
         = 
     callWithHandle {
     uniffiRustCall() { _status ->
@@ -2512,6 +2540,65 @@ public object FfiConverterTypeAudioFxParams: FfiConverterRustBuffer<AudioFxParam
             FfiConverterFloat.write(value.`spatialFeedDb`, buf)
             FfiConverterFloat.write(value.`spatialAmount`, buf)
             FfiConverterBoolean.write(value.`spatialMono`, buf)
+    }
+}
+
+
+
+data class BeatAnalysis (
+    var `bpm`: kotlin.Float
+    , 
+    /**
+     * 0..1, how periodic the onset envelope was at the chosen tempo.
+     */
+    var `confidence`: kotlin.Float
+    , 
+    var `firstBeatMs`: kotlin.ULong
+    , 
+    /**
+     * First strong beat, where an incoming deck should start.
+     */
+    var `cueMs`: kotlin.ULong
+    , 
+    var `beatsMs`: List<kotlin.ULong>
+    
+){
+    
+
+    
+
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeBeatAnalysis: FfiConverterRustBuffer<BeatAnalysis> {
+    override fun read(buf: ByteBuffer): BeatAnalysis {
+        return BeatAnalysis(
+            FfiConverterFloat.read(buf),
+            FfiConverterFloat.read(buf),
+            FfiConverterULong.read(buf),
+            FfiConverterULong.read(buf),
+            FfiConverterSequenceULong.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: BeatAnalysis) = (
+            FfiConverterFloat.allocationSize(value.`bpm`) +
+            FfiConverterFloat.allocationSize(value.`confidence`) +
+            FfiConverterULong.allocationSize(value.`firstBeatMs`) +
+            FfiConverterULong.allocationSize(value.`cueMs`) +
+            FfiConverterSequenceULong.allocationSize(value.`beatsMs`)
+    )
+
+    override fun write(value: BeatAnalysis, buf: ByteBuffer) {
+            FfiConverterFloat.write(value.`bpm`, buf)
+            FfiConverterFloat.write(value.`confidence`, buf)
+            FfiConverterULong.write(value.`firstBeatMs`, buf)
+            FfiConverterULong.write(value.`cueMs`, buf)
+            FfiConverterSequenceULong.write(value.`beatsMs`, buf)
     }
 }
 
@@ -3223,6 +3310,66 @@ internal object uniffiCallbackInterfaceEngineCallback {
  * @suppress
  */
 public object FfiConverterTypeEngineCallback: FfiConverterCallbackInterface<EngineCallback>()
+
+
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterOptionalTypeBeatAnalysis: FfiConverterRustBuffer<BeatAnalysis?> {
+    override fun read(buf: ByteBuffer): BeatAnalysis? {
+        if (buf.get().toInt() == 0) {
+            return null
+        }
+        return FfiConverterTypeBeatAnalysis.read(buf)
+    }
+
+    override fun allocationSize(value: BeatAnalysis?): ULong {
+        if (value == null) {
+            return 1UL
+        } else {
+            return 1UL + FfiConverterTypeBeatAnalysis.allocationSize(value)
+        }
+    }
+
+    override fun write(value: BeatAnalysis?, buf: ByteBuffer) {
+        if (value == null) {
+            buf.put(0)
+        } else {
+            buf.put(1)
+            FfiConverterTypeBeatAnalysis.write(value, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterSequenceULong: FfiConverterRustBuffer<List<kotlin.ULong>> {
+    override fun read(buf: ByteBuffer): List<kotlin.ULong> {
+        val len = buf.getInt()
+        return List<kotlin.ULong>(len) {
+            FfiConverterULong.read(buf)
+        }
+    }
+
+    override fun allocationSize(value: List<kotlin.ULong>): ULong {
+        val sizeForLength = 4UL
+        val sizeForItems = value.map { FfiConverterULong.allocationSize(it) }.sum()
+        return sizeForLength + sizeForItems
+    }
+
+    override fun write(value: List<kotlin.ULong>, buf: ByteBuffer) {
+        buf.putInt(value.size)
+        value.iterator().forEach {
+            FfiConverterULong.write(it, buf)
+        }
+    }
+}
 
 
 

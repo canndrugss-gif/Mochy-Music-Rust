@@ -1895,13 +1895,33 @@ class MusicService :
     // on by default while the migration is being tested on phones; back to false before the final pr
     @Volatile private var rustEngineEnabled = false
 
+    // songs rust failed on (decode error, speed/pitch, unsupported source):
+    // media3 loads those for real instead of the silence source (audit fix)
+    private val rustFallbackIds = java.util.Collections.synchronizedSet(mutableSetOf<String>())
+
+    private fun onRustAudibleFallback(mediaId: String) {
+        if (!rustFallbackIds.add(mediaId)) return
+        Handler(Looper.getMainLooper()).post {
+            val item = player.currentMediaItem ?: return@post
+            if (item.mediaId != mediaId) return@post
+            val index = player.currentMediaItemIndex
+            val position = player.currentPosition
+            val playWhenReady = player.playWhenReady
+            Timber.tag("RustEngine").w("reloading %s on media3 at %d ms after rust fallback", mediaId, position)
+            player.replaceMediaItem(index, item)
+            player.seekTo(index, position)
+            player.prepare()
+            player.playWhenReady = playWhenReady
+        }
+    }
+
     private fun setupRustEngineMirror() {
         dataStore.data
             .map { it[RustEngineKey] ?: true }
             .distinctUntilChanged()
             .collect(scope) { enabled ->
-                rustEngineEnabled = enabled
-                if (enabled) {
+                rustEngineEnabled = enabled && RustAudioBridge.isNativeLibraryAvailable()
+                if (rustEngineEnabled) {
                     if (rustAudioBridge == null) {
                         rustAudioBridge = RustAudioBridge(
                             this,
@@ -1917,6 +1937,7 @@ class MusicService :
                             equalizerService = equalizerService,
                             audioFxService = audioFx,
                             normalizeBoostDb = { playerTrackLevels[player]?.boostDb ?: 0f },
+                            onAudibleFallback = { mediaId -> onRustAudibleFallback(mediaId) },
                         ).also { it.start() }
                     }
                 } else {
@@ -4869,7 +4890,11 @@ class MusicService :
                     silenceDurationUs = { stream ->
                         val durationSec = mediaItem.metadata?.duration ?: 0
                         val scheme = stream.streamUrl.substringBefore(':').lowercase()
-                        if (rustEngineEnabled && durationSec > 0 && (scheme == "https" || scheme == "http")) {
+                        if (rustEngineEnabled && rustAudioBridge?.isEngineReady() == true &&
+                            mediaItem.mediaId !in rustFallbackIds &&
+                            player.playbackParameters.speed == 1f && player.playbackParameters.pitch == 1f &&
+                            durationSec > 0 && (scheme == "https" || scheme == "http")
+                        ) {
                             durationSec * 1_000_000L
                         } else null
                     }

@@ -30,6 +30,7 @@ import com.mochyy.mochymusic.eq.data.FilterType
 import com.mochyy.mochymusic.eq.data.ParametricEQ
 import com.mochyy.mochymusic.playback.custom.CustomStreamResult
 import com.mochyy.mochymusic.rust.AudioFxParams
+import com.mochyy.mochymusic.rust.BeatAnalysis
 import com.mochyy.mochymusic.rust.EqBand
 import com.mochyy.mochymusic.rust.FilterKind
 import com.mochyy.mochymusic.utils.dataStore
@@ -68,9 +69,15 @@ class RustAudioBridge(
     private val audioFxService: AudioFxService? = null,
     /** the current song's normalization boost in dB, 0 when off */
     private val normalizeBoostDb: () -> Float = { 0f },
+    /** rust could not make this song audible; the service reloads it on media3 for real */
+    private val onAudibleFallback: (String) -> Unit = {},
 ) {
     companion object {
         private const val TAG = "RustEngine"
+
+        /** the native library is only built for arm64-v8a so far; other ABIs keep media3 */
+        fun isNativeLibraryAvailable(): Boolean =
+            android.os.Build.SUPPORTED_ABIS.any { it == "arm64-v8a" }
         // the engine output format: 48 kHz stereo is what phones mix at natively
         private const val OUTPUT_RATE = 48_000u
         private const val OUTPUT_CHANNELS: UByte = 2u
@@ -106,6 +113,21 @@ class RustAudioBridge(
     @Volatile
     private var engineFailed = false
 
+    /** songs rust failed on; media3 keeps those audible, no retry loop */
+    private val failedMediaIds = mutableSetOf<String>()
+
+    /** true once the native engine loaded; the silence source waits for this */
+    fun isEngineReady(): Boolean = engine != null && !engineFailed
+
+    private fun failAudible(mediaId: String, why: String) {
+        val first = synchronized(failedMediaIds) { failedMediaIds.add(mediaId) }
+        releaseOutputTakeover()
+        if (first) {
+            Timber.tag(TAG).w("rust fallback to media3 for %s: %s", mediaId, why)
+            onAudibleFallback(mediaId)
+        }
+    }
+
     @Volatile
     private var released = false
 
@@ -125,6 +147,9 @@ class RustAudioBridge(
 
     @Volatile
     private var crossmixStartedFor: String = ""
+
+    /** Rust beat grids by media id, filled after a deck opens; null = no clear pulse */
+    private val beatCache = mutableMapOf<String, BeatAnalysis?>()
 
     @Volatile
     private var preloadWaiter: CompletableDeferred<Long>? = null
@@ -172,6 +197,14 @@ class RustAudioBridge(
             }
         }
 
+        override fun onPlaybackParametersChanged(playbackParameters: androidx.media3.common.PlaybackParameters) {
+            // speed/pitch is not in rust yet; a non-1x rate would desync the decks
+            // from media3's clock, so hand the sound back until it returns to 1x
+            if (playbackParameters.speed != 1f || playbackParameters.pitch != 1f) {
+                if (mirroredMediaId.isNotEmpty()) failAudible(mirroredMediaId, "speed/pitch not 1x")
+            }
+        }
+
         override fun onTimelineChanged(timeline: androidx.media3.common.Timeline, reason: Int) {
             val player = attachedPlayer ?: return
             if (mirroredMediaId.isNotEmpty()) schedulePreload(player)
@@ -215,6 +248,11 @@ class RustAudioBridge(
 
         override fun onError(message: String) {
             Timber.tag(TAG).w("engine error: %s", message)
+            // a decode error mid-song must not leave a silent track behind the
+            // media3 silence source; hand the song back to media3 (audit)
+            if (outputActive && mirroredMediaId.isNotEmpty()) {
+                failAudible(mirroredMediaId, "engine error: $message")
+            }
         }
 
         override fun onPreloadReady(url: String, bytes: ULong) {
@@ -356,6 +394,36 @@ class RustAudioBridge(
 
     private fun otherDeck(deck: Deck): Deck = if (deck == Deck.A) Deck.B else Deck.A
 
+    /** estimates the beat grid from the cached copy, once per song, off the main thread */
+    private fun analyzeBeats(mediaId: String, source: AudioSource) {
+        synchronized(beatCache) { if (beatCache.containsKey(mediaId)) return }
+        scope.launch(Dispatchers.IO) {
+            val e = engine ?: return@launch
+            // background priority: beat analysis belongs on the efficiency cores,
+            // never competing with the audible decks (audit 2026-12-14)
+            val oldPriority = android.os.Process.getThreadPriority(android.os.Process.myTid())
+            android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND)
+            val analysis = try {
+                runCatching { e.analyzeBeats(source) }
+            } finally {
+                android.os.Process.setThreadPriority(oldPriority)
+            }
+                .onFailure { Timber.tag(TAG).d(it, "beat analysis failed for %s", mediaId) }
+                .getOrNull()
+            synchronized(beatCache) { beatCache[mediaId] = analysis }
+            if (analysis != null) {
+                Timber.tag(TAG).i(
+                    "beat grid %s: %.1f BPM, confidence %.2f, cue %d ms, %d beats",
+                    mediaId, analysis.bpm, analysis.confidence,
+                    analysis.cueMs.toLong(), analysis.beatsMs.size,
+                )
+            }
+        }
+    }
+
+    private fun beatGridOf(mediaId: String): BeatAnalysis? =
+        synchronized(beatCache) { beatCache[mediaId] }?.takeIf { it.confidence > 0.08f }
+
     /**
      * Mirrors [mediaId] on the active deck. If it is the song already preloaded
      * on the other deck, that deck is promoted instead of reopening the source.
@@ -363,6 +431,7 @@ class RustAudioBridge(
      */
     private fun openMirror(mediaId: String, playing: Boolean) {
         if (mediaId.isEmpty() || engineFailed) return
+        if (synchronized(failedMediaIds) { mediaId in failedMediaIds }) return
         if (mediaId == mirroredMediaId) {
             attachedPlayer?.let { schedulePreload(it) }
             return
@@ -385,6 +454,7 @@ class RustAudioBridge(
             val stream = awaitResolvedStream(mediaId, STREAM_RESOLVE_TIMEOUT_MS)
             if (stream == null) {
                 Timber.tag(TAG).d("no stream for %s, deck %s idle", mediaId, deck.name)
+                failAudible(mediaId, "stream never resolved")
                 return@launch
             }
             val source = engineSourceOf(stream)
@@ -395,13 +465,16 @@ class RustAudioBridge(
                     mediaId,
                     skipReason(stream),
                 )
-                releaseOutputTakeover()
+                failAudible(mediaId, skipReason(stream))
                 return@launch
             }
             if (!isActive || released || mediaId != mirroredMediaId) return@launch
             val info = runCatching { e.open(deck, source) }
                 .onFailure { Timber.tag(TAG).w(it, "deck %s could not open %s", deck.name, mediaId) }
-                .getOrNull() ?: return@launch
+                .getOrNull() ?: run {
+                    failAudible(mediaId, "deck open failed")
+                    return@launch
+                }
             runCatching {
                 e.setDeckGain(otherDeck(deck), 0f)
                 e.setDeckGain(deck, 1f)
@@ -413,6 +486,7 @@ class RustAudioBridge(
                     .onFailure { Timber.tag(TAG).w(it, "deck %s sync seek failed", deck.name) }
             }
             if (playing) runCatching { e.play(deck) }
+            analyzeBeats(mediaId, source)
             ensureOutputTakeover()
             Timber.tag(TAG).i(
                 "deck %s mirrors %s: %s, %d Hz, %d ch, %.1f s%s",
@@ -515,6 +589,7 @@ class RustAudioBridge(
                 .getOrNull() ?: return@launch
             runCatching { e.setDeckGain(deck, 0f) }
             nextDeckReady = true
+            analyzeBeats(nextId, source)
             Timber.tag(TAG).i(
                 "deck %s preloaded next %s: %s, %.1f s, %d buffered frames",
                 deck.name,
@@ -544,9 +619,17 @@ class RustAudioBridge(
                 if (crossmixStartedFor == pair) continue
                 val durationMs = player.duration
                 if (durationMs <= 0L) continue
-                val remainingMs = durationMs - player.currentPosition
+                val positionMs = player.currentPosition
+                val remainingMs = durationMs - positionMs
                 val wantedMs = crossmixDurationMs().coerceIn(0L, 30_000L)
-                if (wantedMs <= 0L || remainingMs !in 1..wantedMs) continue
+                if (wantedMs <= 0L || remainingMs <= 0L) continue
+                // start the blend on an outgoing beat when Rust found a grid
+                val outgoing = beatGridOf(mirroredMediaId)
+                val startAtMs = outgoing?.beatsMs
+                    ?.map { it.toLong() }
+                    ?.firstOrNull { it >= durationMs - wantedMs }
+                    ?: (durationMs - wantedMs)
+                if (positionMs < startAtMs) continue
 
                 val from = activeDeck
                 val to = otherDeck(from)
@@ -560,10 +643,18 @@ class RustAudioBridge(
                     mirroredMediaId,
                     incomingId,
                 )
+                val incoming = beatGridOf(incomingId)
                 scope.launch(Dispatchers.IO) {
                     runCatching {
+                        // cue the incoming deck at its first strong beat, not at 0
+                        val cueMs = incoming?.cueMs?.toLong() ?: 0L
+                        if (cueMs > 0L) e.seek(to, cueMs.toULong())
                         e.play(to)
                         e.crossmixTo(from, to, remainingMs.coerceAtLeast(1L).toULong())
+                        Timber.tag(TAG).i(
+                            "beat crossmix: out %.1f BPM, in %.1f BPM, cue %d ms",
+                            outgoing?.bpm ?: 0f, incoming?.bpm ?: 0f, cueMs,
+                        )
                     }.onFailure {
                         crossmixStartedFor = ""
                         Timber.tag(TAG).w(it, "native crossmix failed to start")

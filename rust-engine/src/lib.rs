@@ -31,6 +31,7 @@
 //! Stage status (see docs in the repository root):
 //! stage 1 = structure + compile + bindings; stage 2 wires real playback.
 
+mod beat;
 mod cache;
 mod decoder;
 mod dsp;
@@ -41,6 +42,7 @@ mod mixer;
 mod output;
 mod resampler;
 
+pub use beat::BeatAnalysis;
 pub use engine::{
     AudioSource, CacheStats, Deck, EngineCallback, EqBand, FilterKind, HttpHeader, MochyEngine,
     PlayState, TrackInfo, ENGINE_VERSION,

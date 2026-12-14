@@ -468,6 +468,13 @@ impl MochyEngine {
 
     /// Pre-buffer the next song's stream into the disk cache on a background
     /// thread; `on_preload_ready` fires when it is done.
+    /// Estimate the beat grid of a source from its cached copy, for
+    /// beat-aligned crossmix. Blocking: call off the main thread.
+    pub fn analyze_beats(&self, source: AudioSource) -> EngineResult<Option<crate::beat::BeatAnalysis>> {
+        let mut decoder = open_source(&self.fetcher, &source)?;
+        crate::beat::analyze(&mut decoder)
+    }
+
     pub fn preload_next(&self, url: String, headers: Vec<HttpHeader>) {
         let fetcher = Arc::clone(&self.fetcher);
         let callback = Arc::clone(&self.callback);

@@ -177,7 +177,7 @@ fun ExperimentalSettingsScreen(navController: NavController) {
                             }
                         )
                     )
-                    add(
+                    if (com.mochyy.mochymusic.playback.rust.RustAudioBridge.isNativeLibraryAvailable()) add(
                         SettingsItem(
                             title = { Text(stringResource(R.string.experimental_rust_engine_title)) },
                             description = { Text(stringResource(R.string.experimental_rust_engine_description)) },
@@ -190,7 +190,7 @@ fun ExperimentalSettingsScreen(navController: NavController) {
                             }
                         )
                     )
-                    add(
+                    if (com.mochyy.mochymusic.playback.rust.RustAudioBridge.isNativeLibraryAvailable()) add(
                         SettingsItem(
                             title = { Text(stringResource(R.string.experimental_rust_dsp_bypass_title)) },
                             description = { Text(stringResource(R.string.experimental_rust_dsp_bypass_description)) },
