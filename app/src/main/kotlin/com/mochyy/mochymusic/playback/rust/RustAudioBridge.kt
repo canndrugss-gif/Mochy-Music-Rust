@@ -443,7 +443,14 @@ class RustAudioBridge(
         val deck = activeDeck
         openJob = scope.launch(Dispatchers.IO) {
             val e = engine ?: return@launch
-            val stream = awaitResolvedStream(mediaId, STREAM_RESOLVE_TIMEOUT_MS)
+            // the resolved-stream map can miss songs media3 prepared on its own
+            // (autoplay, crossfade player swap); resolve it ourselves like preload
+            // does instead of declaring the stream lost (phone report 2026-12-14)
+            val stream = streamOf(mediaId)
+                ?: withContext(Dispatchers.Main) { attachedPlayer?.currentMediaItem }
+                    ?.takeIf { it.mediaId == mediaId }
+                    ?.let { item -> runCatching { resolveStream(item) }.getOrNull() }
+                ?: awaitResolvedStream(mediaId, STREAM_RESOLVE_TIMEOUT_MS)
             if (stream == null) {
                 Timber.tag(TAG).d("no stream for %s, deck %s idle", mediaId, deck.name)
                 failAudible(mediaId, "stream never resolved")
