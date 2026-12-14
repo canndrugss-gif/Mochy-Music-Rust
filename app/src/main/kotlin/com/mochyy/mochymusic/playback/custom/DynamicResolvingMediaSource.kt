@@ -14,6 +14,7 @@ import androidx.media3.exoplayer.source.MediaSource.MediaPeriodId
 import androidx.media3.exoplayer.upstream.Allocator
 import androidx.media3.exoplayer.source.MediaSourceEventListener
 import androidx.media3.exoplayer.source.CompositeMediaSource
+import androidx.media3.exoplayer.source.SilenceMediaSource
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.datasource.DataSource
 import androidx.media3.exoplayer.drm.MediaDrmCallback
@@ -38,7 +39,12 @@ class DynamicResolvingMediaSource(
     private val originalMediaItem: MediaItem,
     private val mediaSourceFactoryProvider: (androidx.media3.exoplayer.drm.DrmSessionManager?) -> MediaSource.Factory,
     private val fetcherAction: suspend (String) -> CustomStreamResult?,
-    private val onSourceResolved: (mediaId: String, source: String) -> Unit = { _, _ -> }
+    private val onSourceResolved: (mediaId: String, source: String) -> Unit = { _, _ -> },
+    // when this returns a duration, the resolved stream is not downloaded by
+    // media3 at all: a silence source of the same length keeps the session,
+    // position and queue timing while another engine (rust) makes the sound.
+    // that is what stops the same song being fetched twice in parallel.
+    private val silenceDurationUs: (CustomStreamResult) -> Long? = { null }
 ) : CompositeMediaSource<Void>() {
 
     private var innerMediaSource: MediaSource? = null
@@ -110,6 +116,15 @@ class DynamicResolvingMediaSource(
             builder.setMimeType(MimeTypes.APPLICATION_M3U8)
         }
 
+        val silenceUs = if (result.isDash || result.isHls || result.widevineLicense != null ||
+            !result.decryptionKey.isNullOrBlank()
+        ) null else silenceDurationUs(result)
+        if (silenceUs != null && silenceUs > 0L) {
+            Timber.tag("RustEngine").i("media3 silence source for ${originalMediaItem.mediaId}, no double download")
+            prepareSilence(gen, silenceUs)
+            return
+        }
+
         val widevine = result.widevineLicense
         if (widevine != null) {
             // a source module's Widevine stream: the device's CDM decrypts, the module licenses
@@ -166,6 +181,22 @@ class DynamicResolvingMediaSource(
             prepareChild(gen, localFactory, builder.build())
         } else {
             prepareChild(gen, mediaSourceFactoryProvider(null), builder.build())
+        }
+    }
+
+    private fun prepareSilence(gen: Int, durationUs: Long) {
+        playbackHandler?.post {
+            if (gen != generation) return@post
+            try {
+                val source = SilenceMediaSource(durationUs)
+                innerMediaSource = source
+                prepareChildSource(null, source)
+            } catch (e: Exception) {
+                Timber.e(e, "Couldn't prepare silence source for mediaId: ${originalMediaItem.mediaId}")
+                if (innerMediaSource != null) runCatching { releaseChildSource(null) }
+                innerMediaSource = null
+                fetchError = if (e is java.io.IOException) e else java.io.IOException(e)
+            }
         }
     }
 

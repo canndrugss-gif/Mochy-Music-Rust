@@ -517,6 +517,13 @@ val ShowStreamSourceToastKey = booleanPreferencesKey("show_stream_source_toast")
 /** A song a source module or Monochrome can't play falls back to YouTube, and one nothing can play is skipped. */
 val ForcePlaybackKey = booleanPreferencesKey("forcePlayback")
 
+// the rust audio engine bring-up (stage 2): the native engine mirrors deck A while Media3 keeps the session.
+// ON by default during phone testing — turn it back OFF before the final migration PR.
+val RustEngineKey = booleanPreferencesKey("rustEngine")
+
+// stage 4 A/B switch: bypasses the Rust DSP chain (EQ, preamp, bass boost) for comparison
+val RustDspBypassKey = booleanPreferencesKey("rustDspBypass")
+
 val ShowLikedPlaylistKey = booleanPreferencesKey("show_liked_playlist")
 val ShowDownloadedPlaylistKey = booleanPreferencesKey("show_downloaded_playlist")
 val ShowTopPlaylistKey = booleanPreferencesKey("show_top_playlist")

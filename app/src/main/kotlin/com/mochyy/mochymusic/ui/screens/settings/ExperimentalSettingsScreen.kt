@@ -34,6 +34,8 @@ import com.mochyy.mochymusic.constants.HapticFocusKey
 import com.mochyy.mochymusic.constants.HapticSensitivity
 import com.mochyy.mochymusic.constants.MusicHapticsEnabledKey
 import com.mochyy.mochymusic.constants.MusicHapticsSensitivityKey
+import com.mochyy.mochymusic.constants.RustDspBypassKey
+import com.mochyy.mochymusic.constants.RustEngineKey
 import com.mochyy.mochymusic.constants.SetupCompletedKey
 import com.mochyy.mochymusic.ui.component.LocalBottomSheetPageState
 import com.mochyy.mochymusic.ui.component.SettingsGroup
@@ -74,6 +76,9 @@ fun ExperimentalSettingsScreen(navController: NavController) {
     val (sourceBanner, onSourceBannerChange) = rememberPreference(ShowStreamSourceToastKey, defaultValue = false)
     val (forcePlayback, onForcePlaybackChange) = rememberPreference(ForcePlaybackKey, defaultValue = false)
     val (simulateFork, onSimulateForkChange) = rememberPreference(SimulateForkKey, defaultValue = false)
+    // on during the rust engine phone testing, back to false before the final migration pr
+    val (rustEngine, onRustEngineChange) = rememberPreference(RustEngineKey, defaultValue = true)
+    val (rustDspBypass, onRustDspBypassChange) = rememberPreference(RustDspBypassKey, defaultValue = false)
     val (streamBackend, onStreamBackendChange) = rememberEnumPreference(
         com.mochyy.mochymusic.constants.StreamBackendKey,
         defaultValue = com.mochyy.mochymusic.constants.StreamBackend.INNERTUBEX,
@@ -169,6 +174,32 @@ fun ExperimentalSettingsScreen(navController: NavController) {
                                         com.mochyy.mochymusic.constants.StreamBackend.CLASSIC -> com.mochyy.mochymusic.constants.StreamBackend.INNERTUBEX
                                     }
                                 )
+                            }
+                        )
+                    )
+                    add(
+                        SettingsItem(
+                            title = { Text(stringResource(R.string.experimental_rust_engine_title)) },
+                            description = { Text(stringResource(R.string.experimental_rust_engine_description)) },
+                            highlightKey = "Rust audio engine",
+                            icon = painterResource(R.drawable.memory),
+                            iconShape = com.mochyy.mochymusic.ui.theme.CircleShape,
+                            onClick = { onRustEngineChange(!rustEngine) },
+                            trailingContent = {
+                                AppSwitch(checked = rustEngine, onCheckedChange = onRustEngineChange)
+                            }
+                        )
+                    )
+                    add(
+                        SettingsItem(
+                            title = { Text(stringResource(R.string.experimental_rust_dsp_bypass_title)) },
+                            description = { Text(stringResource(R.string.experimental_rust_dsp_bypass_description)) },
+                            highlightKey = "Rust DSP bypass",
+                            icon = painterResource(R.drawable.memory),
+                            iconShape = com.mochyy.mochymusic.ui.theme.CircleShape,
+                            onClick = { onRustDspBypassChange(!rustDspBypass) },
+                            trailingContent = {
+                                AppSwitch(checked = rustDspBypass, onCheckedChange = onRustDspBypassChange)
                             }
                         )
                     )

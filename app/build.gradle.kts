@@ -404,6 +404,49 @@ ksp {
     arg("room.schemaLocation", "$projectDir/schemas")
 }
 
+// --- rust-engine (stage 2 of the audio migration) -----------------------------------------
+// the native audio engine lives in rust-engine/ and talks to kotlin through uniffi bindings
+// (src/main/kotlin/com/mochyy/mochymusic/rust/mochy_engine.kt, generated) plus the prebuilt
+// libmochy_engine.so in src/main/jniLibs/arm64-v8a. both are checked in, so a normal build
+// needs no rust toolchain. after changing the engine, refresh them with:
+//   ./gradlew :app:rustEngineSync
+val rustEngineDir = rootProject.file("rust-engine")
+
+val rustEngineBuild by tasks.registering(Exec::class) {
+    group = "rust engine"
+    description = "Builds libmochy_engine.so for arm64-v8a with cargo-ndk (needs rust + the NDK)."
+    workingDir = rustEngineDir
+    commandLine("cargo", "ndk", "-t", "arm64-v8a", "build", "--release")
+    // only ever runs when asked by name, so a machine without rust never sees this fail
+    doFirst { logger.lifecycle("building rust-engine for arm64-v8a (cargo ndk)") }
+}
+
+val rustEngineBindings by tasks.registering(Exec::class) {
+    group = "rust engine"
+    description = "Regenerates the uniffi kotlin bindings (host cargo build + uniffi-bindgen)."
+    workingDir = rustEngineDir
+    commandLine(
+        "cargo", "run", "--bin", "uniffi-bindgen", "--", "generate",
+        "--library", "target/debug/libmochy_engine.so",
+        "--language", "kotlin",
+        "--out-dir", "generated/kotlin",
+        "--config", "uniffi.toml",
+    )
+}
+
+val rustEngineSync by tasks.registering(Copy::class) {
+    group = "rust engine"
+    description = "Rebuilds the engine and copies the fresh .so + bindings into src/main."
+    dependsOn(rustEngineBuild, rustEngineBindings)
+    from(rustEngineDir.resolve("target/aarch64-linux-android/release/libmochy_engine.so")) {
+        into("jniLibs/arm64-v8a")
+    }
+    from(rustEngineDir.resolve("generated/kotlin/com/mochyy/mochymusic/rust/mochy_engine.kt")) {
+        into("kotlin/com/mochyy/mochymusic/rust")
+    }
+    into(layout.projectDirectory.dir("src/main"))
+}
+
 tasks.withType<org.jetbrains.kotlin.gradle.tasks.KotlinCompile>().configureEach {
     compilerOptions {
         freeCompilerArgs.addAll(
@@ -463,6 +506,8 @@ dependencies {
     implementation(libs.media3.okhttp)
     // ffmpeg decodes alac (and flac, opus...) on phones that have no decoder of their own for it
     implementation(libs.media3.ffmpeg)
+    // the generated rust engine bindings (com.mochyy.mochymusic.rust) call libmochy_engine.so through jna direct mapping
+    implementation("net.java.dev.jna:jna:5.16.0@aar")
     // song share videos: decode the background, mix in the song, encode the mp4
     implementation(libs.media3.transformer)
     implementation(libs.media3.effect)

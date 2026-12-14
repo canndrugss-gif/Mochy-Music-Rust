@@ -1,0 +1,84 @@
+# rust-engine — Mochy Music's Rust audio engine
+#
+# Mochy Music is free software licensed under the GNU GPL-3.0
+# (https://www.gnu.org/licenses/gpl-3.0.html). This crate is part of
+# Mochy Music (https://github.com/realidkroo/Mochy-Music), a fork of
+# ViviMusic built on Metrolist. Original authors keep their credit.
+
+[package]
+name = "mochy_engine"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.85"
+license = "GPL-3.0-or-later"
+description = "Mochy Music's Rust audio engine: decoding, resampling, crossmix mixing, DSP and low-latency AAudio output outside the JVM (arm64-v8a)"
+repository = "https://github.com/realidkroo/Mochy-Music"
+publish = false
+
+[lib]
+name = "mochy_engine"
+crate-type = ["lib", "cdylib"]
+
+# Internal helper binary that generates the Kotlin bindings. This is the
+# officially recommended uniffi pattern: the `uniffi-bindgen-cli` crate is
+# not published for current uniffi versions, so we carry the tiny main here.
+#   cargo run --bin uniffi-bindgen -- generate --library <lib> --language kotlin ...
+[[bin]]
+name = "uniffi-bindgen"
+path = "uniffi-bindgen.rs"
+
+[dependencies]
+# --- decoding: pure-Rust containers + codecs (flac, mp3, aac, alac, vorbis, pcm...)
+symphonia = { version = "0.6.1", features = ["aac", "alac", "mp3", "isomp4", "mkv", "ogg"] }
+
+# --- Opus: pure-Rust decoder (no libopus C build), registers into symphonia
+#     so Opus in WebM/Matroska and Ogg decodes in the Rust engine instead of
+#     falling back to Media3.
+symphonia-opus = "0.1"
+
+# --- resampling: fixed-ratio FFT resampler (44.1 <-> 48 kHz etc.)
+rubato = "5.1.1"
+
+# --- lock-free ring buffers: per-deck pre-buffer + output buffer
+ringbuf = "0.6.0"
+
+# --- biquad filters: Direct Form 1 state + coefficient container for the EQ
+biquad = "0.6.0"
+
+# --- http stream fetcher. rustls with the "ring" crypto provider on purpose:
+#     the default provider (aws-lc-sys) needs cmake + perl and is a pain to
+#     cross-compile with the Android NDK, while ring builds cleanly with clang.
+ureq = { version = "3.6.0", default-features = false, features = [
+    "rustls-no-provider",
+    "rustls-webpki-roots",
+    "gzip",
+] }
+rustls = { version = "0.23", default-features = false, features = [
+    "ring",
+    "std",
+    "logging",
+    "tls12",
+] }
+
+# --- ffi / android
+libc = "0.2"
+thiserror = "2.0.21"
+uniffi = { version = "0.33.0", features = ["cli"] }
+
+# --- optional oboe-rs backend. oboe-rs 0.6.1 has been unmaintained since 2023
+#     and its build needs a host cmake plus a full C++ compile of liboboe, so it
+#     is OFF by default; the engine talks to AAudio directly in src/output.rs
+#     (the same C API oboe itself wraps) with zero extra build dependencies.
+oboe = { version = "0.6.1", optional = true, features = ["java-interface"] }
+
+[features]
+default = []
+oboe-backend = ["oboe"]
+
+# --- release profile: smallest binary, best throughput, no symbol bloat.
+#     required by the rust-engine plan (tahap 5).
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+strip = true

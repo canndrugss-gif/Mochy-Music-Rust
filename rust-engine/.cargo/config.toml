@@ -1,0 +1,8 @@
+# rust-engine — Mochy Music's Rust audio engine (GPL-3.0)
+#
+# Android 15 devices use 16 KB memory pages; the app's own native libraries
+# already pass -Wl,-z,max-page-size=16384 (see app/src/main/cpp/CMakeLists.txt),
+# so the engine does the same to stay loadable everywhere.
+
+[target.aarch64-linux-android]
+rustflags = ["-C", "link-arg=-Wl,-z,max-page-size=16384"]

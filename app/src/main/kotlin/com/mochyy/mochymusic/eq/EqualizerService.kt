@@ -17,6 +17,18 @@ class EqualizerService @Inject constructor() {
 
     @Volatile private var current: ParametricEQ? = null
 
+    // listeners outside the Media3 processor chain (the Rust engine plays the sound now)
+    private val designListeners = CopyOnWriteArrayList<(ParametricEQ?) -> Unit>()
+
+    fun addDesignListener(listener: (ParametricEQ?) -> Unit) {
+        designListeners.add(listener)
+        listener(current)
+    }
+
+    fun removeDesignListener(listener: (ParametricEQ?) -> Unit) {
+        designListeners.remove(listener)
+    }
+
     fun addAudioProcessor(processor: CustomEqualizerAudioProcessor) {
         audioProcessors.add(processor)
         current?.let(processor::applyProfile) ?: processor.disable()
@@ -32,6 +44,7 @@ class EqualizerService @Inject constructor() {
         audioProcessors.forEach { processor ->
             if (eq != null) processor.applyProfile(eq) else processor.disable()
         }
+        designListeners.forEach { it(eq) }
     }
 
     fun disable() = apply(null)
@@ -40,5 +53,6 @@ class EqualizerService @Inject constructor() {
 
     fun release() {
         audioProcessors.clear()
+        designListeners.clear()
     }
 }

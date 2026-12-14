@@ -1,0 +1,9 @@
+# rust-engine — Mochy Music's Rust audio engine (GPL-3.0)
+#
+# Kotlin binding configuration for the uniffi interface exposed by lib.rs.
+# The generated file lands in rust-engine/generated/kotlin and is copied into
+# the app in stage 2 (see README.md).
+
+[bindings.kotlin]
+package_name = "com.mochyy.mochymusic.rust"
+cdylib_name = "mochy_engine"

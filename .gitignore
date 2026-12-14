@@ -77,6 +77,9 @@ app/persistent-debug.keystore
 .cxx/
 *.so
 *.bin
+# the prebuilt rust audio engine is shipped like a source file, so a normal build needs no rust toolchain
+# (refresh it with ./gradlew :app:rustEngineSync)
+!app/src/main/jniLibs/arm64-v8a/libmochy_engine.so
 # the ear measurements 3d sims places sounds with, built by tools/stage/make_hrtf.py
 !app/src/main/assets/stage_hrtf.bin
 

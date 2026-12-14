@@ -1,0 +1,5 @@
+# build output
+/target
+
+# generated foreign-language bindings (kotlin), produced on demand
+/generated

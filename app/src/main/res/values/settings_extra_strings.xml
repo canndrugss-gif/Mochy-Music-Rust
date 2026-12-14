@@ -23,6 +23,8 @@
     <string name="experimental_cipher_title">Cipher</string>
     <string name="experimental_playback_diagnostics_title">Playback diagnostics</string>
     <string name="experimental_repeat_setup_title">Repeat initial setup</string>
+    <string name="experimental_rust_engine_title">Rust audio engine</string>
+    <string name="experimental_rust_engine_description">The native Rust engine decodes, crossmixes and plays the audio through AAudio while Media3 keeps the session and notification. The app equalizer runs in the Rust DSP chain.</string>
 
     <!-- Cipher Settings -->
     <string name="cipher_settings_title">Cipher</string>
@@ -194,4 +196,6 @@
     <string name="discord_playing_prefix">Playing </string>
     <string name="discord_time_elapsed">%1$s elapsed</string>
     <string name="discord_cd_avatar">Your Discord picture</string>
+    <string name="experimental_rust_dsp_bypass_title">Rust DSP bypass</string>
+    <string name="experimental_rust_dsp_bypass_description">Skips the Rust equalizer, preamp and bass boost so you can A/B the processed sound against the plain one.</string>
 </resources>

@@ -219,6 +219,7 @@ import com.mochyy.mochymusic.playback.audio.SilenceDetectorAudioProcessor
 import com.mochyy.mochymusic.playback.audio.HapticAudioProcessor
 import com.mochyy.mochymusic.playback.audio.CrossmixClockSink
 import com.mochyy.mochymusic.playback.audio.CrossmixTransitionAudioProcessor
+import com.mochyy.mochymusic.playback.rust.RustAudioBridge
 import com.mochyy.mochymusic.playback.audio.pass.LabSound
 import com.mochyy.mochymusic.playback.audio.pass.AudioPass
 import com.mochyy.mochymusic.playback.audio.pass.PassRouterSink
@@ -253,6 +254,7 @@ import com.mochyy.mochymusic.module.catalog.BackendAudioStream
 import com.mochyy.mochymusic.constants.ShowStreamSourceToastKey
 import com.mochyy.mochymusic.constants.YtReportPlaysKey
 import com.mochyy.mochymusic.constants.ForcePlaybackKey
+import com.mochyy.mochymusic.constants.RustEngineKey
 import com.mochyy.mochymusic.constants.transitionModeOf
 import com.mochyy.mochymusic.constants.CrossmixAlwaysMixKey
 import com.mochyy.mochymusic.utils.dataStore
@@ -770,6 +772,10 @@ class MusicService :
     /** the stream each song was handed to the player as, when it wasn't the plain YouTube one */
     private val playingStreams = java.util.concurrent.ConcurrentHashMap<String, com.mochyy.mochymusic.playback.custom.CustomStreamResult>()
 
+    // stage-2 rust engine bring-up: while media3 keeps the session and the audible output, this mirror
+    // runs the same song through the native engine (open, decode, pre-buffer, play state)
+    private var rustAudioBridge: RustAudioBridge? = null
+
     // streams opened only to be listened to (a music video matched against its song); a failure there isn't the user's playback failing
     private val listeningOnlyStreams: MutableSet<String> = java.util.concurrent.ConcurrentHashMap.newKeySet()
 
@@ -1119,6 +1125,7 @@ class MusicService :
             audioLab.eightD.collect(::updateEightDReverb)
         }
         observeOutputSettings()
+        setupRustEngineMirror()
         dropLocalSongCopies()
         serviceSyncEngine.syncConnectedInBackground()
         sleepTimer = SleepTimer(scope, player)
@@ -1880,6 +1887,43 @@ class MusicService :
         combine(audioLab.stage.map { it.enabled }, audioLab.mixer.state.map { it.enabled }) { stage, mixer -> stage || mixer }.distinctUntilChanged().collect(scope) { on ->
             audioOutputs.effectRateCap = if (on) 48_000 else null
         }
+    }
+
+    // the experimental "rust engine" switch: on = the native engine mirrors the current song,
+    // pre-buffers the next one on the other deck and shadow-crossmixes between them while media3
+    // keeps the session and the sound, off = nothing runs.
+    // on by default while the migration is being tested on phones; back to false before the final pr
+    @Volatile private var rustEngineEnabled = false
+
+    private fun setupRustEngineMirror() {
+        dataStore.data
+            .map { it[RustEngineKey] ?: true }
+            .distinctUntilChanged()
+            .collect(scope) { enabled ->
+                rustEngineEnabled = enabled
+                if (enabled) {
+                    if (rustAudioBridge == null) {
+                        rustAudioBridge = RustAudioBridge(
+                            this,
+                            playerFlow,
+                            playingStreams::get,
+                            crossmixDurationMs = { if (crossfadeEnabled) crossfadeDuration.toLong() else 0L },
+                            resolveStream = { item ->
+                                playingStreams[item.mediaId]
+                                    ?: (deviceStream(item) ?: routeStream(item.mediaId)).also { stream ->
+                                        if (stream != null) playingStreams[item.mediaId] = stream
+                                    }
+                            },
+                            equalizerService = equalizerService,
+                            audioFxService = audioFx,
+                            normalizeBoostDb = { playerTrackLevels[player]?.boostDb ?: 0f },
+                        ).also { it.start() }
+                    }
+                } else {
+                    rustAudioBridge?.release()
+                    rustAudioBridge = null
+                }
+            }
     }
 
     // screen recorders and other apps get silence when recording is blocked; the system's own live captions still hear it
@@ -4817,6 +4861,17 @@ class MusicService :
                                 announceStreamSource(mediaId)
                             }
                         }
+                    },
+                    // rust makes the sound for plain http streams, so media3
+                    // gets a silence source of the song's length instead of
+                    // downloading the same bytes a second time. local files
+                    // keep their real source: no network to save there.
+                    silenceDurationUs = { stream ->
+                        val durationSec = mediaItem.metadata?.duration ?: 0
+                        val scheme = stream.streamUrl.substringBefore(':').lowercase()
+                        if (rustEngineEnabled && durationSec > 0 && (scheme == "https" || scheme == "http")) {
+                            durationSec * 1_000_000L
+                        } else null
                     }
                 )
             }
@@ -5212,6 +5267,8 @@ class MusicService :
         audioManager.unregisterAudioDeviceCallback(audioDeviceCallback)
         audioOutputs.release()
         audioPass.release()
+        rustAudioBridge?.release()
+        rustAudioBridge = null
         castConnectionHandler?.release()
         if (dataStore.get(PersistentQueueKey, true)) {
             saveQueueToDisk()
