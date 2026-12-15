@@ -431,6 +431,13 @@ impl MochyEngine {
     }
 
 
+    /// Master volume from the app (volume curve x replaygain factor).
+    pub fn set_master_gain(&self, linear: f32) {
+        self.shared_dsp.update(|p| {
+            p.master_gain = linear.clamp(0.0, 1.0);
+        });
+    }
+
     pub fn set_audio_fx(&self, fx: AudioFxParams) {
         self.shared_dsp.update(|p| {
             p.fx = FxParams {

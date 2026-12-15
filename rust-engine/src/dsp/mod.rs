@@ -60,12 +60,15 @@ pub struct DspParams {
     pub bass_freq_hz: f32,
     /// stage 5 audio fx (8D, loudness, reverb, spatial, normalize)
     pub fx: FxParams,
+    /// master volume (volume curve x replaygain), applied even in bypass
+    pub master_gain: f32,
 }
 
 impl Default for DspParams {
     fn default() -> Self {
         DspParams {
             bypass: true,
+            master_gain: 1.0,
             preamp: 1.0,
             bands: Vec::new(),
             bass_boost_db: 0.0,
@@ -113,6 +116,7 @@ pub struct DspChain {
     shared: Arc<SharedDsp>,
     applied_revision: u64,
     bypass: bool,
+    master_gain: f32,
     preamp: f32,
     bands: Vec<BandRun>,
     fx: FxState,
@@ -126,6 +130,7 @@ impl DspChain {
             shared,
             applied_revision: 0,
             bypass: true,
+            master_gain: 1.0,
             preamp: 1.0,
             bands: Vec::new(),
             fx: FxState::new(sample_rate),
@@ -150,6 +155,7 @@ impl DspChain {
         self.bypass = snapshot.bypass;
         self.preamp = snapshot.preamp;
         self.fx.params = snapshot.fx;
+        self.master_gain = snapshot.master_gain;
 
         let mut specs: Vec<BandSpec> = snapshot.bands;
         if (snapshot.bass_boost_db).abs() >= 0.05 {
@@ -195,6 +201,7 @@ impl DspChain {
     /// Apply the chain in-place on interleaved f32 PCM.
     pub fn process(&mut self, interleaved: &mut [f32]) {
         if self.bypass {
+            self.apply_master(interleaved);
             return;
         }
         let channels = self.channels;
@@ -220,6 +227,15 @@ impl DspChain {
         }
         // stage 5 audio fx, after the equalizer
         self.fx.process(interleaved, channels, self.sample_rate);
+        self.apply_master(interleaved);
+    }
+
+    fn apply_master(&self, interleaved: &mut [f32]) {
+        if (self.master_gain - 1.0).abs() > f32::EPSILON {
+            for s in interleaved.iter_mut() {
+                *s *= self.master_gain;
+            }
+        }
     }
 }
 

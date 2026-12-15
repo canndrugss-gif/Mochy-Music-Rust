@@ -827,6 +827,8 @@ internal object IntegrityCheckingUniffiLib {
     ): Int
     external fun uniffi_mochy_engine_checksum_method_mochyengine_set_event_callback(
     ): Int
+    external fun uniffi_mochy_engine_checksum_method_mochyengine_set_master_gain(
+    ): Int
     external fun uniffi_mochy_engine_checksum_method_mochyengine_set_preamp(
     ): Int
     external fun uniffi_mochy_engine_checksum_method_mochyengine_spectrum_bands(
@@ -930,6 +932,8 @@ internal object UniffiLib {
     external fun uniffi_mochy_engine_fn_method_mochyengine_set_eq(`ptr`: Long,`bands`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): Unit
     external fun uniffi_mochy_engine_fn_method_mochyengine_set_event_callback(`ptr`: Long,`callback`: Long,uniffi_out_err: Pointer, 
+    ): Unit
+    external fun uniffi_mochy_engine_fn_method_mochyengine_set_master_gain(`ptr`: Long,`linear`: Float,uniffi_out_err: Pointer, 
     ): Unit
     external fun uniffi_mochy_engine_fn_method_mochyengine_set_preamp(`ptr`: Long,`gainDb`: Float,uniffi_out_err: Pointer, 
     ): Unit
@@ -1138,6 +1142,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_mochy_engine_checksum_method_mochyengine_set_event_callback() and 0xFFFF) != 43273) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_mochy_engine_checksum_method_mochyengine_set_master_gain() and 0xFFFF) != 6297) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_mochy_engine_checksum_method_mochyengine_set_preamp() and 0xFFFF) != 659) {
@@ -1755,6 +1762,11 @@ public interface MochyEngineInterface {
     
     fun `setEventCallback`(`callback`: EngineCallback)
     
+    /**
+     * Master volume from the app (volume curve x replaygain factor).
+     */
+    fun `setMasterGain`(`linear`: kotlin.Float)
+    
     fun `setPreamp`(`gainDb`: kotlin.Float)
     
     /**
@@ -2276,6 +2288,22 @@ open class MochyEngine: Disposable, AutoCloseable, MochyEngineInterface
         it,
         
         FfiConverterTypeEngineCallback.lower(`callback`),_status)
+}
+    }
+    
+    
+
+    
+    /**
+     * Master volume from the app (volume curve x replaygain factor).
+     */override fun `setMasterGain`(`linear`: kotlin.Float)
+        = 
+    callWithHandle {
+    uniffiRustCall() { _status ->
+    UniffiLib.uniffi_mochy_engine_fn_method_mochyengine_set_master_gain(
+        it,
+        
+        FfiConverterFloat.lower(`linear`),_status)
 }
     }
     

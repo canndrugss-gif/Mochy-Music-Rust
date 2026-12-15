@@ -2006,6 +2006,14 @@ class MusicService :
                             equalizerService = equalizerService,
                             audioFxService = audioFx,
                             normalizeBoostDb = { playerTrackLevels[player]?.boostDb ?: 0f },
+                            masterGain = {
+                                // same recipe as the media3 sink: volume curve
+                                // over the app volume, times replaygain
+                                val curve = audioFx.volumeCurve
+                                val replay = playerReplayGain[player]
+                                    ?.linear(audioFx.replayGain, audioFx.normalize) ?: 1f
+                                curve.gain(targetVolume()) * replay
+                            },
                             onAudibleFallback = { mediaId, why -> onRustAudibleFallback(mediaId, why) },
                         ).also { it.start() }
                     }

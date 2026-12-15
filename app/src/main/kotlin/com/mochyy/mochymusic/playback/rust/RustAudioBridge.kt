@@ -69,6 +69,8 @@ class RustAudioBridge(
     private val audioFxService: AudioFxService? = null,
     /** the current song's normalization boost in dB, 0 when off */
     private val normalizeBoostDb: () -> Float = { 0f },
+    /** app volume after the volume curve and replaygain, for the rust master gain */
+    private val masterGain: () -> Float = { 1f },
     /** rust could not make this song audible; the service reloads it on media3 for real */
     private val onAudibleFallback: (String, String) -> Unit = { _, _ -> },
 ) {
@@ -265,11 +267,17 @@ class RustAudioBridge(
         equalizerService?.addDesignListener(eqListener)
         scope.launch(Dispatchers.IO) {
             var last: AudioFxParams? = null
+            var lastGain = -1f
             while (isActive) {
                 val fx = currentFxParams()
                 if (fx != null && fx != last) {
                     last = fx
                     engine?.let { e -> runCatching { e.setAudioFx(fx) } }
+                }
+                val gain = masterGain()
+                if (gain != lastGain) {
+                    lastGain = gain
+                    engine?.let { e -> runCatching { e.setMasterGain(gain) } }
                 }
                 delay(400)
             }
