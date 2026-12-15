@@ -224,6 +224,7 @@ internal fun SkinVolume(block: SkinBlock.Volume, context: SkinContext, modifier:
             ProgressStyle.Thick -> 7.dp
             ProgressStyle.Pill -> 14.dp
             ProgressStyle.Thin -> if (dragging) 10.dp else 6.dp
+            ProgressStyle.Waveform -> 7.dp
         },
         animationSpec = androidx.compose.animation.core.spring(dampingRatio = 0.78f, stiffness = 420f),
         label = "skinVolumeThickness",
@@ -233,6 +234,7 @@ internal fun SkinVolume(block: SkinBlock.Volume, context: SkinContext, modifier:
         ProgressStyle.Thick -> 7.dp
         ProgressStyle.Pill -> 14.dp
         ProgressStyle.Thin -> 10.dp
+        ProgressStyle.Waveform -> 7.dp
     }
     val muted by remember(volume) { derivedStateOf { volume.shown <= 0f } }
     Row(

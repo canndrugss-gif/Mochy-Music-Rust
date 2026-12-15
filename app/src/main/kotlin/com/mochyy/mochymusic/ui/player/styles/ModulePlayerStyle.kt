@@ -32,6 +32,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -55,6 +56,9 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
@@ -102,6 +106,9 @@ import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 
 /** the module style a selector card or an editor page draws, instead of the one picked for the player */
 val LocalModuleStyle = staticCompositionLocalOf<ModuleStyle?> { null }
@@ -774,6 +781,7 @@ private fun SkinProgress(block: SkinBlock.Progress, context: SkinContext, modifi
             ProgressStyle.Thick -> 7.dp
             ProgressStyle.Pill -> 14.dp
             ProgressStyle.Thin -> if (dragging) 12.dp else 7.dp
+            ProgressStyle.Waveform -> 3.dp
         },
         animationSpec = androidx.compose.animation.core.spring(dampingRatio = 0.78f, stiffness = 420f),
         label = "skinProgressThickness",
@@ -783,6 +791,40 @@ private fun SkinProgress(block: SkinBlock.Progress, context: SkinContext, modifi
         ProgressStyle.Thick -> 7.dp
         ProgressStyle.Pill -> 14.dp
         ProgressStyle.Thin -> 12.dp
+        ProgressStyle.Waveform -> 56.dp
+    }
+    // the waveform style reads the crossmix analysis the app already keeps: cached songs draw at once,
+    // a song still being analysed keeps the plain line and turns into bars when the analysis lands
+    val mediaId = if (block.style == ProgressStyle.Waveform && !context.preview) {
+        connection?.mediaMetadata?.collectAsState()?.value?.id
+    } else null
+    var waveBars by remember(mediaId) { mutableStateOf<FloatArray?>(null) }
+    LaunchedEffect(mediaId, connection) {
+        if (mediaId == null || connection == null) return@LaunchedEffect
+        repeat(24) {
+            val analysis = withContext(Dispatchers.IO) { connection.cachedTrackAnalysis(mediaId) }
+            if (analysis != null && (analysis.waveform.isNotEmpty() || analysis.energy.isNotEmpty())) {
+                val count = 96
+                val slice = FloatArray(2)
+                val bars = FloatArray(count)
+                var peak = 0.001f
+                for (i in 0 until count) {
+                    val from = context.duration * i / count
+                    val to = context.duration * (i + 1) / count
+                    analysis.waveformSliceInto(from, to, slice)
+                    bars[i] = slice[0] * 0.65f + slice[1] * 0.35f
+                    if (bars[i] > peak) peak = bars[i]
+                }
+                for (i in 0 until count) bars[i] = (bars[i] / peak).coerceIn(0.04f, 1f)
+                waveBars = bars
+                return@LaunchedEffect
+            }
+            delay(2_500)
+        }
+    }
+    // a dark cover colour would vanish on the cover itself, so lift it towards white until it reads
+    val wavePlayed = remember(played) {
+        if (played.luminance() < 0.22f) lerp(played, Color.White, 0.45f) else played
     }
     val duration = context.duration
     val seekable = block.seek && !context.preview && connection != null
@@ -819,15 +861,64 @@ private fun SkinProgress(block: SkinBlock.Progress, context: SkinContext, modifi
                 .drawBehind {
                     val fraction = held.floatValue.takeIf { it >= 0f }
                         ?: (context.position.positionMs().toFloat() / duration).coerceIn(0f, 1f)
-                    val stroke = dynamicThickness.toPx()
-                    val y = size.height / 2f
-                    val start = stroke / 2f
-                    val end = size.width - stroke / 2f
-                    drawLine(rest, Offset(start, y), Offset(end, y), stroke, StrokeCap.Round)
-                    if (fraction > 0f) drawLine(played, Offset(start, y), Offset(start + (end - start) * fraction, y), stroke, StrokeCap.Round)
+                    val bars = waveBars
+                    if (block.style == ProgressStyle.Waveform && bars != null) {
+                        // soundcloud's shape: bars above the line, a shorter grey mirror below, the
+                        // played part in the cover's colour and a time label riding the playhead
+                        val mainH = size.height * 0.62f
+                        val mirrorH = size.height * 0.24f
+                        val baseY = mainH
+                        val step = size.width / bars.size
+                        val barW = (step * 0.62f).coerceAtLeast(1.5f)
+                        for (i in bars.indices) {
+                            val x = step * i + step / 2f
+                            val done = (i + 0.5f) / bars.size <= fraction
+                            val h = (bars[i] * mainH).coerceAtLeast(2f)
+                            drawLine(
+                                if (done) wavePlayed else rest,
+                                Offset(x, baseY - h), Offset(x, baseY), barW, StrokeCap.Round,
+                            )
+                            val mh = (bars[i] * mirrorH).coerceAtLeast(1.5f)
+                            drawLine(
+                                if (done) wavePlayed.copy(alpha = 0.45f) else rest.copy(alpha = 0.4f),
+                                Offset(x, baseY + 3f), Offset(x, baseY + 3f + mh), barW, StrokeCap.Round,
+                            )
+                        }
+                        if (block.times) {
+                            val label = makeTimeString((fraction * duration).toLong()) + "  " + makeTimeString(duration)
+                            val paint = android.graphics.Paint().apply {
+                                isAntiAlias = true
+                                textSize = 11.dp.toPx()
+                                typeface = android.graphics.Typeface.DEFAULT_BOLD
+                            }
+                            val pad = 6.dp.toPx()
+                            val textW = paint.measureText(label)
+                            val boxW = textW + pad * 2
+                            val boxH = 18.dp.toPx()
+                            val boxX = (fraction * size.width - boxW / 2f).coerceIn(0f, size.width - boxW)
+                            val boxY = (baseY - boxH - 4.dp.toPx()).coerceAtLeast(0f)
+                            drawRoundRect(
+                                Color.Black.copy(alpha = 0.82f),
+                                topLeft = Offset(boxX, boxY),
+                                size = androidx.compose.ui.geometry.Size(boxW, boxH),
+                                cornerRadius = androidx.compose.ui.geometry.CornerRadius(4.dp.toPx()),
+                            )
+                            paint.color = android.graphics.Color.WHITE
+                            drawContext.canvas.nativeCanvas.drawText(
+                                label, boxX + pad, boxY + boxH / 2f + 4.dp.toPx(), paint,
+                            )
+                        }
+                    } else {
+                        val stroke = dynamicThickness.toPx()
+                        val y = size.height / 2f
+                        val start = stroke / 2f
+                        val end = size.width - stroke / 2f
+                        drawLine(rest, Offset(start, y), Offset(end, y), stroke, StrokeCap.Round)
+                        if (fraction > 0f) drawLine(played, Offset(start, y), Offset(start + (end - start) * fraction, y), stroke, StrokeCap.Round)
+                    }
                 },
         )
-        if (block.times) {
+        if (block.times && block.style != ProgressStyle.Waveform) {
             val style = LocalTextStyle.current.copy(fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
             val color = context.color(SkinColor.InkSoft)
             Row(Modifier.fillMaxWidth()) {
