@@ -793,39 +793,68 @@ private fun SkinProgress(block: SkinBlock.Progress, context: SkinContext, modifi
         ProgressStyle.Thin -> 12.dp
         ProgressStyle.Waveform -> 56.dp
     }
-    // the waveform style reads the crossmix analysis the app already keeps: cached songs draw at once,
-    // a song still being analysed keeps the plain line and turns into bars when the analysis lands
-    val mediaId = if (block.style == ProgressStyle.Waveform && !context.preview) {
+    // the waveform style decodes on demand, the way simpmusic's soundcloud style does: cached songs
+    // draw at once, otherwise the analysis is triggered here and its partial bars grow as it decodes,
+    // with retries while the stream is still resolving. nothing is decoded while another style shows.
+    val isWave = block.style == ProgressStyle.Waveform
+    val mediaId = if (isWave && !context.preview) {
         connection?.mediaMetadata?.collectAsState()?.value?.id
     } else null
     var waveBars by remember(mediaId) { mutableStateOf<FloatArray?>(null) }
     LaunchedEffect(mediaId, connection) {
         if (mediaId == null || connection == null) return@LaunchedEffect
-        repeat(24) {
-            val analysis = withContext(Dispatchers.IO) { connection.cachedTrackAnalysis(mediaId) }
-            if (analysis != null && (analysis.waveform.isNotEmpty() || analysis.energy.isNotEmpty())) {
-                val count = 96
-                val slice = FloatArray(2)
-                val bars = FloatArray(count)
-                var peak = 0.001f
-                for (i in 0 until count) {
-                    val from = context.duration * i / count
-                    val to = context.duration * (i + 1) / count
-                    analysis.waveformSliceInto(from, to, slice)
-                    bars[i] = slice[0] * 0.65f + slice[1] * 0.35f
-                    if (bars[i] > peak) peak = bars[i]
-                }
-                for (i in 0 until count) bars[i] = (bars[i] / peak).coerceIn(0.04f, 1f)
-                waveBars = bars
-                return@LaunchedEffect
+        fun barsOf(analysis: com.mochyy.mochymusic.crossmix.TrackAnalysis): FloatArray? {
+            if (analysis.waveform.isEmpty() && analysis.energy.isEmpty()) return null
+            val totalMs = maxOf(context.duration, analysis.analyzedMs)
+            if (totalMs <= 0L) return null
+            val count = (totalMs / 250L).toInt().coerceIn(24, 2400)
+            val slice = FloatArray(2)
+            val bars = FloatArray(count)
+            var peak = 0.001f
+            for (i in 0 until count) {
+                val from = totalMs * i / count
+                if (from > analysis.analyzedMs && !analysis.complete) break
+                analysis.waveformSliceInto(from, totalMs * (i + 1) / count, slice)
+                bars[i] = slice[0] * 0.65f + slice[1] * 0.35f
+                if (bars[i] > peak) peak = bars[i]
             }
-            delay(2_500)
+            for (i in 0 until count) if (bars[i] > 0f) bars[i] = (bars[i] / peak).coerceIn(0.05f, 1f)
+            return bars
+        }
+        val cached = withContext(Dispatchers.IO) { connection.cachedTrackAnalysis(mediaId) }
+        if (cached != null) {
+            waveBars = barsOf(cached)
+            if (cached.complete && waveBars != null) return@LaunchedEffect
+        }
+        for (wait in listOf(0L, 3_000L, 8_000L, 20_000L)) {
+            delay(wait)
+            val item = connection.player.currentMediaItem ?: continue
+            if (item.mediaId != mediaId) return@LaunchedEffect
+            val result = runCatching {
+                connection.analyzeTrackForMixIt(item) { partial ->
+                    barsOf(partial)?.let { if ((waveBars?.count { b -> b > 0f } ?: 0) <= it.count { b -> b > 0f }) waveBars = it }
+                }
+            }.getOrNull()
+            if (result != null) {
+                barsOf(result)?.let { waveBars = it }
+                if (result.complete) return@LaunchedEffect
+            }
         }
     }
     // a dark cover colour would vanish on the cover itself, so lift it towards white until it reads
     val wavePlayed = remember(played) {
         if (played.luminance() < 0.22f) lerp(played, Color.White, 0.45f) else played
     }
+    // soundcloud folds the bars into a line while paused
+    val playing = if (isWave && !context.preview) {
+        connection?.isPlaying?.collectAsState()?.value ?: true
+    } else true
+    val fold by androidx.compose.animation.core.animateFloatAsState(
+        targetValue = if (playing) 0f else 1f,
+        animationSpec = androidx.compose.animation.core.tween(450),
+        label = "waveFold",
+    )
+    val heldMs = remember { mutableStateOf(-1L) }
     val duration = context.duration
     val seekable = block.seek && !context.preview && connection != null
     Column(modifier.fillMaxWidth()) {
@@ -835,25 +864,46 @@ private fun SkinProgress(block: SkinBlock.Progress, context: SkinContext, modifi
                 .height(baseHeight + 20.dp)
                 .then(
                     if (!seekable) Modifier else Modifier
-                        .pointerInput(duration) {
+                        .pointerInput(duration, isWave) {
                             whileStyleInteractive(interactive) {
                                 detectTapGestures { offset ->
-                                    connection?.player?.seekTo((offset.x / size.width * duration).toLong().coerceIn(0L, duration))
+                                    if (isWave) {
+                                        val pxPerMs = 4.dp.toPx() / 250f
+                                        val target = context.position.positionMs() +
+                                            ((offset.x - size.width / 2f) / pxPerMs).toLong()
+                                        connection?.player?.seekTo(target.coerceIn(0L, duration))
+                                    } else {
+                                        connection?.player?.seekTo((offset.x / size.width * duration).toLong().coerceIn(0L, duration))
+                                    }
                                 }
                             }
                         }
-                        .pointerInput(duration) {
+                        .pointerInput(duration, isWave) {
                             whileStyleInteractive(interactive) {
                                 detectHorizontalDragGestures(
-                                    onDragStart = { held.floatValue = (it.x / size.width).coerceIn(0f, 1f) },
-                                    onDragEnd = {
-                                        connection?.player?.seekTo((held.floatValue * duration).toLong())
-                                        held.floatValue = -1f
+                                    onDragStart = {
+                                        if (isWave) heldMs.value = context.position.positionMs()
+                                        else held.floatValue = (it.x / size.width).coerceIn(0f, 1f)
                                     },
-                                    onDragCancel = { held.floatValue = -1f },
-                                ) { change, _ ->
+                                    onDragEnd = {
+                                        if (isWave) {
+                                            if (heldMs.value >= 0L) connection?.player?.seekTo(heldMs.value)
+                                            heldMs.value = -1L
+                                        } else {
+                                            connection?.player?.seekTo((held.floatValue * duration).toLong())
+                                            held.floatValue = -1f
+                                        }
+                                    },
+                                    onDragCancel = { held.floatValue = -1f; heldMs.value = -1L },
+                                ) { change, dragAmount ->
                                     change.consume()
-                                    held.floatValue = (change.position.x / size.width).coerceIn(0f, 1f)
+                                    if (isWave) {
+                                        val pxPerMs = 4.dp.toPx() / 250f
+                                        heldMs.value = (heldMs.value - (dragAmount / pxPerMs).toLong())
+                                            .coerceIn(0L, duration)
+                                    } else {
+                                        held.floatValue = (change.position.x / size.width).coerceIn(0f, 1f)
+                                    }
                                 }
                             }
                         }
@@ -862,40 +912,52 @@ private fun SkinProgress(block: SkinBlock.Progress, context: SkinContext, modifi
                     val fraction = held.floatValue.takeIf { it >= 0f }
                         ?: (context.position.positionMs().toFloat() / duration).coerceIn(0f, 1f)
                     val bars = waveBars
-                    if (block.style == ProgressStyle.Waveform && bars != null) {
-                        // soundcloud's shape: bars above the line, a shorter grey mirror below, the
-                        // played part in the cover's colour and a time label riding the playhead
+                    if (isWave) {
+                        // soundcloud's shape: the wave slides past a playhead fixed at the centre,
+                        // played bars in the cover's colour, a faint mirror below, the time label
+                        // riding the playhead, and the bars folding into a line while paused
+                        val posMs = heldMs.value.takeIf { it >= 0L } ?: context.position.positionMs()
                         val mainH = size.height * 0.62f
                         val mirrorH = size.height * 0.24f
                         val baseY = mainH
-                        val step = size.width / bars.size
+                        val step = 4.dp.toPx()
                         val barW = (step * 0.62f).coerceAtLeast(1.5f)
-                        for (i in bars.indices) {
-                            val x = step * i + step / 2f
-                            val done = (i + 0.5f) / bars.size <= fraction
-                            val h = (bars[i] * mainH).coerceAtLeast(2f)
-                            drawLine(
-                                if (done) wavePlayed else rest,
-                                Offset(x, baseY - h), Offset(x, baseY), barW, StrokeCap.Round,
-                            )
-                            val mh = (bars[i] * mirrorH).coerceAtLeast(1.5f)
-                            drawLine(
-                                if (done) wavePlayed.copy(alpha = 0.45f) else rest.copy(alpha = 0.4f),
-                                Offset(x, baseY + 3f), Offset(x, baseY + 3f + mh), barW, StrokeCap.Round,
-                            )
+                        val centreX = size.width / 2f
+                        val pxPerMs = step / 250f
+                        val open = 1f - fold
+                        if (bars != null) {
+                            val first = ((posMs - centreX / pxPerMs) / 250f).toInt().coerceAtLeast(0)
+                            val last = ((posMs + centreX / pxPerMs) / 250f).toInt().coerceAtMost(bars.lastIndex)
+                            for (i in first..last) {
+                                val x = centreX + (i * 250L + 125L - posMs) * pxPerMs
+                                val done = i * 250L + 125L <= posMs
+                                val level = if (bars[i] > 0f) bars[i] else 0.05f
+                                val h = (level * mainH * open).coerceAtLeast(2f)
+                                drawLine(
+                                    if (done) wavePlayed else rest,
+                                    Offset(x, baseY - h), Offset(x, baseY), barW, StrokeCap.Round,
+                                )
+                                val mh = (level * mirrorH * open).coerceAtLeast(1.5f)
+                                drawLine(
+                                    if (done) wavePlayed.copy(alpha = 0.45f) else rest.copy(alpha = 0.4f),
+                                    Offset(x, baseY + 3f), Offset(x, baseY + 3f + mh), barW, StrokeCap.Round,
+                                )
+                            }
+                        } else {
+                            drawLine(rest, Offset(0f, baseY), Offset(size.width, baseY), 3.dp.toPx(), StrokeCap.Round)
+                            drawLine(wavePlayed, Offset(0f, baseY), Offset(centreX, baseY), 3.dp.toPx(), StrokeCap.Round)
                         }
                         if (block.times) {
-                            val label = makeTimeString((fraction * duration).toLong()) + "  " + makeTimeString(duration)
+                            val label = makeTimeString(posMs.coerceIn(0L, duration)) + "  " + makeTimeString(duration)
                             val paint = android.graphics.Paint().apply {
                                 isAntiAlias = true
                                 textSize = 11.dp.toPx()
                                 typeface = android.graphics.Typeface.DEFAULT_BOLD
                             }
                             val pad = 6.dp.toPx()
-                            val textW = paint.measureText(label)
-                            val boxW = textW + pad * 2
+                            val boxW = paint.measureText(label) + pad * 2
                             val boxH = 18.dp.toPx()
-                            val boxX = (fraction * size.width - boxW / 2f).coerceIn(0f, size.width - boxW)
+                            val boxX = (centreX - boxW / 2f).coerceIn(0f, size.width - boxW)
                             val boxY = (baseY - boxH - 4.dp.toPx()).coerceAtLeast(0f)
                             drawRoundRect(
                                 Color.Black.copy(alpha = 0.82f),
