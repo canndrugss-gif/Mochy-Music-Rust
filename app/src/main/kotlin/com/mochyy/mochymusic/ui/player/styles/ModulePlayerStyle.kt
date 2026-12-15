@@ -797,7 +797,7 @@ private fun SkinProgress(block: SkinBlock.Progress, context: SkinContext, modifi
         ProgressStyle.Thick -> 7.dp
         ProgressStyle.Pill -> 14.dp
         ProgressStyle.Thin -> 12.dp
-        ProgressStyle.Waveform -> 56.dp
+        ProgressStyle.Waveform -> block.height ?: 56.dp
     }
     // the waveform style decodes on demand, the way simpmusic's soundcloud style does: cached songs
     // draw at once, otherwise the analysis is triggered here and its partial bars grow as it decodes,

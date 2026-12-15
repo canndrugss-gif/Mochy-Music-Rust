@@ -442,6 +442,7 @@ internal object SkinPlayerParser {
                 track = skinColor(o.string("track")) ?: SkinColor.Chip,
                 times = o.bool("times") ?: true,
                 seek = o.bool("seek") ?: true,
+                height = o.float("height")?.coerceIn(12f, 240f)?.dp,
             )
             "controls" -> SkinBlock.Controls(
                 size = (o.float("size") ?: 48f).coerceIn(28f, 96f).dp,

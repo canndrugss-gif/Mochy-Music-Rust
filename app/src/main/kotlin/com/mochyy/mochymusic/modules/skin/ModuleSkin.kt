@@ -572,7 +572,7 @@ sealed interface SkinBlock {
         val source: SkinPictureSource = SkinPictureSource.Asset(image),
         val fallback: String? = null,
     ) : SkinBlock
-    data class Progress(val style: ProgressStyle, val color: SkinColor, val track: SkinColor, val times: Boolean, val seek: Boolean) : SkinBlock
+    data class Progress(val style: ProgressStyle, val color: SkinColor, val track: SkinColor, val times: Boolean, val seek: Boolean, val height: Dp? = null) : SkinBlock
     /** the phone's music volume as a draggable bar, with optional quiet and loud speaker icons */
     data class Volume(val style: ProgressStyle, val color: SkinColor, val track: SkinColor, val icons: Boolean) : SkinBlock
     data class Controls(val size: Dp, val plain: Boolean, val color: SkinColor?, val icon: SkinColor?) : SkinBlock
