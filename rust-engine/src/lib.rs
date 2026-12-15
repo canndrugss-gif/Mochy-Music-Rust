@@ -41,6 +41,7 @@ mod fetcher;
 mod mixer;
 mod output;
 mod resampler;
+mod spectrum;
 
 pub use beat::BeatAnalysis;
 pub use engine::{

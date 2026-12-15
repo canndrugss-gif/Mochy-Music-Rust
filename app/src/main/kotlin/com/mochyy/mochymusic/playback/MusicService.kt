@@ -876,7 +876,10 @@ class MusicService :
     private val playerSpectra = java.util.WeakHashMap<Player, com.mochyy.mochymusic.playback.audio.AudioSpectrum>()
 
     /** what [player] is playing, as bands for the visualizer (the main thread's) */
-    fun spectrumOf(player: Player): com.mochyy.mochymusic.playback.audio.AudioSpectrum? = playerSpectra[player]
+    fun spectrumOf(player: Player): com.mochyy.mochymusic.playback.audio.AudioSpectrum? =
+        playerSpectra[player]?.also { spectrum ->
+            spectrum.rustBands = { rustAudioBridge?.spectrumBands() }
+        }
 
 
     private val instantSilenceSkipEnabled = MutableStateFlow(false)

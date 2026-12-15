@@ -563,6 +563,12 @@ impl MochyEngine {
     }
 
     /// Mixed frames served since engine start (diagnostics).
+    /// Visualizer bands (40, 0..1) from the mixer's own output; the UI
+    /// polls this only while a visualizer is on screen.
+    pub fn spectrum_bands(&self) -> Vec<f32> {
+        self.mixer.spectrum_bands()
+    }
+
     pub fn frames_mixed(&self) -> u64 {
         self.mixer.frames_mixed()
     }

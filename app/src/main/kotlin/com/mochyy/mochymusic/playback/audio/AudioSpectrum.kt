@@ -20,6 +20,9 @@ class AudioSpectrum {
 
     @Volatile private var lastAskedNs = 0L
 
+    /** when the rust engine owns the sound media3 hears silence, so bands come from its mixer instead */
+    @Volatile var rustBands: (() -> FloatArray?)? = null
+
     // what the sink is being given; written on the playback thread
     private var sampleRate = 0
     private var channels = 0
@@ -128,6 +131,17 @@ class AudioSpectrum {
     // the bands at a position into the song from 0 silent to 1 loud spread over the out array between the two frames either side of it, false and out left at 0 when there's nothing near that time yet
     fun read(positionMs: Long, out: FloatArray): Boolean {
         lastAskedNs = System.nanoTime()
+        rustBands?.invoke()?.let { bands ->
+            if (bands.isNotEmpty()) {
+                for (k in out.indices) {
+                    val x = if (out.size == 1) 0f else k * (bands.size - 1f) / (out.size - 1f)
+                    val i0 = x.toInt().coerceAtMost(bands.size - 1)
+                    val i1 = (i0 + 1).coerceAtMost(bands.size - 1)
+                    out[k] = bands[i0] + (bands[i1] - bands[i0]) * (x - i0)
+                }
+                return true
+            }
+        }
         java.util.Arrays.fill(out, 0f)
         synchronized(lock) {
             var before = -1

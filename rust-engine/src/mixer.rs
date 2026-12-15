@@ -101,6 +101,7 @@ pub struct CrossmixMixer {
     /// invariant (only `mix_into`'s caller ever touches it) is documented on
     /// [`CrossmixMixer::mix_into`].
     dsp: UnsafeCell<DspChain>,
+    spectrum: crate::spectrum::SpectrumTap,
 }
 
 // SAFETY: the only non-Sync field is the `UnsafeCell<DspChain>`, whose
@@ -126,6 +127,7 @@ impl CrossmixMixer {
             frames_mixed: AtomicU64::new(0),
             underruns: AtomicU64::new(0),
             dsp: UnsafeCell::new(DspChain::new(shared_dsp, sample_rate, channels)),
+            spectrum: crate::spectrum::SpectrumTap::new(sample_rate),
         })
     }
 
@@ -173,6 +175,10 @@ impl CrossmixMixer {
         } else {
             self.gain_a.load(Ordering::Relaxed)
         })
+    }
+
+    pub fn spectrum_bands(&self) -> Vec<f32> {
+        self.spectrum.bands()
     }
 
     pub fn frames_mixed(&self) -> u64 {
@@ -235,6 +241,21 @@ impl CrossmixMixer {
         }
 
         dsp.process(&mut out[..idx]);
+
+        // visualizer tap: post-DSP mono mix, only read when the UI asks
+        let mut mono = [0f32; 512];
+        let mut m = 0;
+        for frame in out[..idx].chunks(channels) {
+            mono[m] = frame.iter().sum::<f32>() / channels as f32;
+            m += 1;
+            if m == mono.len() {
+                self.spectrum.push_mono(&mono);
+                m = 0;
+            }
+        }
+        if m > 0 {
+            self.spectrum.push_mono(&mono[..m]);
+        }
 
         self.frames_mixed
             .fetch_add(frames as u64, Ordering::Relaxed);

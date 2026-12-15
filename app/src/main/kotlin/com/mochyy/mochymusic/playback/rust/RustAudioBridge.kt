@@ -119,6 +119,13 @@ class RustAudioBridge(
     /** true once the native engine loaded; the silence source waits for this */
     fun isEngineReady(): Boolean = engine != null && !engineFailed
 
+    /** visualizer bands from the rust mixer while it owns the sound, null otherwise */
+    fun spectrumBands(): FloatArray? {
+        if (!outputActive) return null
+        val bands = runCatching { engine?.spectrumBands() }.getOrNull() ?: return null
+        return FloatArray(bands.size) { bands[it] }
+    }
+
     private fun failAudible(mediaId: String, why: String) {
         val first = synchronized(failedMediaIds) { failedMediaIds.add(mediaId) }
         releaseOutputTakeover()

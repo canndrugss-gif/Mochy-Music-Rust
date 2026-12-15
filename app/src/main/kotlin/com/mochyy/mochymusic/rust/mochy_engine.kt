@@ -829,6 +829,8 @@ internal object IntegrityCheckingUniffiLib {
     ): Int
     external fun uniffi_mochy_engine_checksum_method_mochyengine_set_preamp(
     ): Int
+    external fun uniffi_mochy_engine_checksum_method_mochyengine_spectrum_bands(
+    ): Int
     external fun uniffi_mochy_engine_checksum_method_mochyengine_start_output(
     ): Int
     external fun uniffi_mochy_engine_checksum_method_mochyengine_state(
@@ -931,6 +933,8 @@ internal object UniffiLib {
     ): Unit
     external fun uniffi_mochy_engine_fn_method_mochyengine_set_preamp(`ptr`: Long,`gainDb`: Float,uniffi_out_err: Pointer, 
     ): Unit
+    external fun uniffi_mochy_engine_fn_method_mochyengine_spectrum_bands(`ptr`: Long,uniffi_out_err: Pointer, 
+    ): RustBuffer.ByValue
     external fun uniffi_mochy_engine_fn_method_mochyengine_start_output(`ptr`: Long,uniffi_out_err: Pointer, 
     ): Unit
     external fun uniffi_mochy_engine_fn_method_mochyengine_state(`ptr`: Long,`deck`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
@@ -1085,7 +1089,7 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_mochy_engine_checksum_method_mochyengine_duration_ms() and 0xFFFF) != 46759) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_mochy_engine_checksum_method_mochyengine_frames_mixed() and 0xFFFF) != 14775) {
+    if ((lib.uniffi_mochy_engine_checksum_method_mochyengine_frames_mixed() and 0xFFFF) != 25526) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_mochy_engine_checksum_method_mochyengine_open() and 0xFFFF) != 59536) {
@@ -1137,6 +1141,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_mochy_engine_checksum_method_mochyengine_set_preamp() and 0xFFFF) != 659) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_mochy_engine_checksum_method_mochyengine_spectrum_bands() and 0xFFFF) != 57492) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_mochy_engine_checksum_method_mochyengine_start_output() and 0xFFFF) != 9935) {
@@ -1689,9 +1696,6 @@ public interface MochyEngineInterface {
     
     fun `durationMs`(`deck`: Deck): kotlin.ULong
     
-    /**
-     * Mixed frames served since engine start (diagnostics).
-     */
     fun `framesMixed`(): kotlin.ULong
     
     /**
@@ -1752,6 +1756,13 @@ public interface MochyEngineInterface {
     fun `setEventCallback`(`callback`: EngineCallback)
     
     fun `setPreamp`(`gainDb`: kotlin.Float)
+    
+    /**
+     * Mixed frames served since engine start (diagnostics).
+     * Visualizer bands (40, 0..1) from the mixer's own output; the UI
+     * polls this only while a visualizer is on screen.
+     */
+    fun `spectrumBands`(): List<kotlin.Float>
     
     /**
      * Start the low-latency AAudio output. On devices without AAudio
@@ -2011,10 +2022,7 @@ open class MochyEngine: Disposable, AutoCloseable, MochyEngineInterface
     }
     
 
-    
-    /**
-     * Mixed frames served since engine start (diagnostics).
-     */override fun `framesMixed`(): kotlin.ULong {
+    override fun `framesMixed`(): kotlin.ULong {
             return FfiConverterULong.lift(
     callWithHandle {
     uniffiRustCall() { _status ->
@@ -2284,6 +2292,24 @@ open class MochyEngine: Disposable, AutoCloseable, MochyEngineInterface
 }
     }
     
+    
+
+    
+    /**
+     * Mixed frames served since engine start (diagnostics).
+     * Visualizer bands (40, 0..1) from the mixer's own output; the UI
+     * polls this only while a visualizer is on screen.
+     */override fun `spectrumBands`(): List<kotlin.Float> {
+            return FfiConverterSequenceFloat.lift(
+    callWithHandle {
+    uniffiRustCall() { _status ->
+    UniffiLib.uniffi_mochy_engine_fn_method_mochyengine_spectrum_bands(
+        it,
+        _status)
+}
+    }
+    )
+    }
     
 
     
