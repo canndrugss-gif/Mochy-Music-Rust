@@ -489,7 +489,13 @@ private fun StackBlocks(block: SkinBlock.Stack, context: SkinContext, modifier: 
         StackAlign.Start -> Alignment.CenterStart
         StackAlign.End -> Alignment.CenterEnd
     }
-    Box(modifier.fillMaxWidth().then(block.height?.let { Modifier.height(it) } ?: Modifier), contentAlignment = align) {
+    Box(
+        modifier
+            .then(block.width?.let { Modifier.width(it) } ?: Modifier.fillMaxWidth())
+            .then(block.height?.let { Modifier.height(it) } ?: Modifier)
+            .then(if (block.corner > 0.dp) Modifier.clip(RoundedCornerShape(block.corner)) else Modifier),
+        contentAlignment = align,
+    ) {
         block.blocks.forEach { child ->
             if (!context.holds((child as? SkinBlock.Styled)?.condition) || child.plain is SkinBlock.Space) return@forEach
             Block(child, context, Modifier, inRow = false)

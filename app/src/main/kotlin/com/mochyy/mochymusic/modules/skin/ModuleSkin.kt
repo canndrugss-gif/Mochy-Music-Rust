@@ -628,7 +628,7 @@ sealed interface SkinBlock {
     data class Row(val blocks: List<SkinBlock>, val gap: Dp) : SkinBlock
     data class Column(val blocks: List<SkinBlock>, val gap: Dp) : SkinBlock
     /** its blocks drawn on top of each other, the first at the back */
-    data class Stack(val blocks: List<SkinBlock>, val align: StackAlign, val height: Dp?) : SkinBlock
+    data class Stack(val blocks: List<SkinBlock>, val align: StackAlign, val height: Dp?, val width: Dp? = null, val corner: Dp = 0.dp) : SkinBlock
     /** bars, a wave or dots that follow the music as it's heard */
     data class Visualizer(val style: VisualizerStyle, val count: Int, val height: Dp, val color: SkinColor, val fill: Float, val round: Boolean) : SkinBlock
     /** one control or custom action, with mochy's icon or the module's [image] ([imageOn] while it's on: playing, liked, shuffling) */
@@ -719,6 +719,8 @@ sealed interface SkinBlock {
         val shadow: Boolean,
         val target: SkinTarget? = null,
         val glassConfig: SkinGlassConfig? = null,
+        /** the box hugs its contents instead of filling the width, for labels that sit on artwork */
+        val hug: Boolean = false,
     ) : SkinBlock
     /** blocks in a box of their own that scrolls, down or sideways; with no [height] it takes the room the column has left */
     data class Scroll(val blocks: List<SkinBlock>, val gap: Dp, val height: Dp?, val row: Boolean) : SkinBlock

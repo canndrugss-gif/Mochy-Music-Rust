@@ -499,7 +499,7 @@ internal object SkinPlayerParser {
             "row" -> group(o, depth) { blocks, gap -> SkinBlock.Row(blocks, gap) }
             "column" -> group(o, depth) { blocks, gap -> SkinBlock.Column(blocks, gap) }
             "stack" -> group(o, depth) { blocks, _ ->
-                SkinBlock.Stack(blocks, stackAlign(o.string("align")), o.float("height")?.coerceIn(8f, 800f)?.dp)
+                SkinBlock.Stack(blocks, stackAlign(o.string("align")), o.float("height")?.coerceIn(8f, 800f)?.dp, o.float("width")?.coerceIn(8f, 600f)?.dp, (o.float("corner") ?: 0f).coerceIn(0f, 80f).dp)
             }
             "visualizer" -> SkinBlock.Visualizer(
                 style = when (o.string("style")?.lowercase()) {
@@ -580,6 +580,7 @@ internal object SkinPlayerParser {
                 shadow = o.bool("shadow") ?: false,
                 target = target(o),
                 glassConfig = glassConfig,
+                hug = o.bool("hug") ?: false,
             )
         }
 

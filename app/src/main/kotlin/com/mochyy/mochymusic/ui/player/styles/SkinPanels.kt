@@ -120,7 +120,7 @@ internal fun SkinBox(block: SkinBlock.Box, context: SkinContext, modifier: Modif
     val run = if (target != null) rememberTargetRunner(context) else null
     val interactive = LocalStyleInteractive.current
     val sized = modifier
-        .then(block.width?.let { Modifier.width(it) } ?: if (inRow) Modifier else Modifier.fillMaxWidth())
+        .then(block.width?.let { Modifier.width(it) } ?: if (inRow || block.hug) Modifier else Modifier.fillMaxWidth())
         .then(block.height?.let { Modifier.height(it) } ?: Modifier)
         .then(if (block.shadow) Modifier.shadow(16.dp, shape) else Modifier)
         .clip(shape)
@@ -169,7 +169,7 @@ internal fun SkinBox(block: SkinBlock.Box, context: SkinContext, modifier: Modif
         }
         block.stroke?.let { Box(Modifier.matchParentSize().border(it, context.color(block.strokeColor), shape)) }
         val inner = Modifier
-            .then(if (block.height != null) Modifier.fillMaxSize() else Modifier.fillMaxWidth())
+            .then(if (block.height != null) Modifier.fillMaxSize() else if (block.hug) Modifier else Modifier.fillMaxWidth())
             .padding(block.padding)
         if (block.row) {
             Row(inner, horizontalArrangement = Arrangement.spacedBy(block.gap), verticalAlignment = Alignment.CenterVertically) {
