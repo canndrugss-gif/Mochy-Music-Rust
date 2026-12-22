@@ -35,6 +35,7 @@ import com.mochyy.mochymusic.LocalPlayerConnection
 import com.mochyy.mochymusic.constants.VideoQuality
 import com.mochyy.mochymusic.constants.VideoQualityKey
 import com.mochyy.mochymusic.ui.component.GlassState
+import com.mochyy.mochymusic.ui.component.damageBoundary
 import com.mochyy.mochymusic.ui.component.glassRoot
 import com.mochyy.mochymusic.ui.player.LetterboxStabilizer
 import com.mochyy.mochymusic.ui.player.SongVideo
@@ -50,9 +51,12 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
-// frames are read at this size for bars and edge colours: a 0.7% step per line, and cheap to copy
-private const val SampleSize = 144
-private const val SampleIntervalMs = 300L
+// frames are read small to keep gpu readbacks light: 72px gives 1.4% scanline accuracy at a quarter of the old pixel cost
+private const val SampleSize = 72
+private const val LetterboxSampleMs = 500L
+private const val AmbientOnlySampleMs = 1_500L
+private const val VideoModeSampleMs = 450L
+private const val LetterboxSettledSamples = 10
 private const val BarZoomMs = 700
 
 // how often the song's place is handed to the video
@@ -88,7 +92,7 @@ fun DriveYouTubeVideo(
     val (quality) = rememberEnumPreference(VideoQualityKey, VideoQuality.AUTO)
     // nothing to show with the app in the background, so the picture stops there too
     val lifecycle by LocalLifecycleOwner.current.lifecycle.currentStateAsState()
-    val running by rememberUpdatedState(isPlaying && lifecycle.isAtLeast(Lifecycle.State.STARTED))
+    val running by rememberUpdatedState(isPlaying && androidx.compose.ui.platform.LocalWindowInfo.current.isWindowFocused && lifecycle.isAtLeast(Lifecycle.State.STARTED))
     val positionAt by rememberUpdatedState(video.positionAt)
     var streams by remember(video.videoId) { mutableStateOf(video.streams) }
     LaunchedEffect(video.streams) { if (!video.streams.isExpired) streams = video.streams }
@@ -110,12 +114,27 @@ fun DriveYouTubeVideo(
         }
     }
 
+    // pause the decoder right away on background, pause, or hide instead of waiting for the next sync tick
+    LaunchedEffect(session, running) {
+        if (!running) session.sync(null, 1f, false)
+    }
+
     val syncLifecycle = LocalLifecycleOwner.current.lifecycle
+    androidx.lifecycle.compose.LifecycleStartEffect(session) {
+        // a stopped window may never draw the frame that would pause the decoder
+        onStopOrDispose { session.sync(null, 1f, false) }
+    }
     LaunchedEffect(session, syncLifecycle) {
         syncLifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
             while (isActive) {
                 val player = playerConnection.player
-                session.sync(target(player.currentPosition), player.playbackParameters.speed, running)
+                val active = running
+                session.sync(target(player.currentPosition), player.playbackParameters.speed, active)
+                if (!active) {
+                    // stop polling every 250ms while paused or obscured; wake immediately when playback resumes
+                    snapshotFlow { running }.first { it }
+                    continue
+                }
                 delay(SyncIntervalMs)
             }
         }
@@ -138,12 +157,15 @@ fun YouTubeVideoSurface(
     onAmbient: ((VideoAmbient) -> Unit)? = null,
     // the flagship's moving backdrop, fed four tones from the same frames the bars are read from
     onFrameColors: ((List<Color>) -> Unit)? = null,
+    // skips off-thread gpu frame copies when collapsed, morphing, obscured, or under lyrics
+    sampleActive: () -> Boolean = { true },
 ) {
     val context = LocalContext.current
     var viewSize by remember { mutableStateOf(IntSize.Zero) }
     val playing by rememberUpdatedState(isPlaying)
     val currentOnAmbient by rememberUpdatedState(onAmbient)
     val currentOnFrameColors by rememberUpdatedState(onFrameColors)
+    val currentSampleActive by rememberUpdatedState(sampleActive)
 
     // the view is stretched over the frame and then scaled as a whole, so the texture itself stays the untouched frame the sampling reads
     val textureView = remember(session) {
@@ -169,6 +191,7 @@ fun YouTubeVideoSurface(
     val barInsetX = remember(session) { Animatable(0f) }
     val barInsetY = remember(session) { Animatable(0f) }
 
+    val window = androidx.compose.ui.platform.LocalWindowInfo.current
     val surfaceLifecycle = LocalLifecycleOwner.current.lifecycle
     LaunchedEffect(session, surfaceLifecycle) {
         snapshotFlow { session.hasFrame }.first { it }
@@ -178,29 +201,56 @@ fun YouTubeVideoSurface(
         val horizontal = LetterboxStabilizer()
         val zoomSpec = tween<Float>(BarZoomMs, easing = FastOutSlowInEasing)
         var read = false
-        // pause PixelCopy GPU readbacks and pixel scanning whenever the app leaves the screen
-        surfaceLifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
-            while (isActive) {
-                delay(SampleIntervalMs)
-                // a paused frame never changes, so it's read once and then left alone
-                if ((read && !playing) || !textureView.isAvailable) continue
-                if (!sampler.read(session.frameSurface, textureView)) continue
-                read = true
+        var stableCount = 0
+        try {
+            // pause PixelCopy GPU readbacks and pixel scanning whenever the app leaves the screen, hides, or settles with no colour listeners
+            surfaceLifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+                while (isActive) {
+                    if (!window.isWindowFocused || !currentSampleActive() || (read && !playing)) {
+                        snapshotFlow { window.isWindowFocused && currentSampleActive() && (!read || playing) }.first { it }
+                    }
+                    val needsAmbient = currentOnAmbient != null
+                    val needsTones = currentOnFrameColors != null
+                    val barsSettled = stableCount >= LetterboxSettledSamples
+                    // once letterbox bars have settled and nobody wants live colours, stop gpu readbacks altogether
+                    if (barsSettled && !needsAmbient && !needsTones) {
+                        snapshotFlow { currentOnAmbient != null || currentOnFrameColors != null }.first { it }
+                        continue
+                    }
+                    val interval = when {
+                        !barsSettled -> LetterboxSampleMs
+                        needsAmbient -> VideoModeSampleMs
+                        else -> AmbientOnlySampleMs
+                    }
+                    delay(interval)
+                    if (!window.isWindowFocused || !currentSampleActive() || (read && !playing) || !textureView.isAvailable) continue
+                    if (!sampler.read(session.frameSurface, null)) continue
+                    read = true
 
-                // analyse the frame off the main thread so scanning 20k pixels every 300ms never stalls a 120hz frame
-                val (reading, edges, tones) = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
-                    sampler.bitmap.getPixels(pixels, 0, SampleSize, 0, 0, SampleSize, SampleSize)
-                    val r = VideoLetterbox.analyze(pixels, SampleSize, SampleSize)
-                    val e = edgeColors(pixels, SampleSize, horizontal.inset, vertical.inset)
-                    val t = com.mochyy.mochymusic.ui.player.flagship.ambientTones(pixels, SampleSize, SampleSize, horizontal.inset, vertical.inset)
-                    Triple(r, e, t)
+                    val checkBars = !barsSettled || stableCount % 6 == 0
+                    val (reading, edges, tones) = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+                        sampler.bitmap.getPixels(pixels, 0, SampleSize, 0, 0, SampleSize, SampleSize)
+                        val r = if (checkBars) VideoLetterbox.analyze(pixels, SampleSize, SampleSize) else null
+                        val e = if (needsAmbient) edgeColors(pixels, SampleSize, horizontal.inset, vertical.inset) else null
+                        val t = if (needsTones) com.mochyy.mochymusic.ui.player.flagship.ambientTones(pixels, SampleSize, SampleSize, horizontal.inset, vertical.inset) else null
+                        Triple(r, e, t)
+                    }
+                    if (reading != null) {
+                        val now = SystemClock.uptimeMillis()
+                        val vChanged = vertical.offer(reading.vertical, now)
+                        val hChanged = horizontal.offer(reading.horizontal, now)
+                        if (vChanged) launch { barInsetY.animateTo(vertical.inset, zoomSpec) }
+                        if (hChanged) launch { barInsetX.animateTo(horizontal.inset, zoomSpec) }
+                        if (vChanged || hChanged) stableCount = 0 else stableCount++
+                    } else {
+                        stableCount++
+                    }
+                    edges?.let { currentOnAmbient?.invoke(it) }
+                    tones?.let { currentOnFrameColors?.invoke(it) }
                 }
-                val now = SystemClock.uptimeMillis()
-                if (vertical.offer(reading.vertical, now)) launch { barInsetY.animateTo(vertical.inset, zoomSpec) }
-                if (horizontal.offer(reading.horizontal, now)) launch { barInsetX.animateTo(horizontal.inset, zoomSpec) }
-                currentOnAmbient?.invoke(edges)
-                currentOnFrameColors?.invoke(tones)
             }
+        } finally {
+            sampler.recycle()
         }
     }
 
@@ -241,7 +291,9 @@ fun YouTubeVideoSurface(
             modifier = modifier
                 .onSizeChanged { viewSize = it }
                 .graphicsLayer { this.alpha = alpha }
-                .then(if (glassState != null) Modifier.glassRoot(glassState, isActive = glassActive) else Modifier),
+                .then(if (glassState != null) Modifier.glassRoot(glassState, isActive = glassActive) else Modifier)
+                // inside the glass, so a new frame neither repaints the whole window nor records the glass again, the frame clips the picture so nothing draws outside
+                .damageBoundary(),
         )
     }
 }
