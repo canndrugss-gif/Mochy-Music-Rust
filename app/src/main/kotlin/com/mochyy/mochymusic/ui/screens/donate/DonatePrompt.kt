@@ -64,7 +64,9 @@ fun DonatePromptScheduler(enabled: Boolean) {
     val playerConnection = LocalPlayerConnection.current
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val sheet = LocalZoomOutOverlayState.current
-    val otherSheets = listOf(LocalMenuState.current, LocalBottomSheetPageState.current)
+    val menuSheet = LocalMenuState.current
+    val pageSheet = LocalBottomSheetPageState.current
+    val otherSheets = androidx.compose.runtime.remember(menuSheet, pageSheet) { listOf(menuSheet, pageSheet) }
     val isEnabled by rememberUpdatedState(enabled)
 
     // every time the app comes to the front counts as an open, leaving within the settle time cancels it
@@ -85,34 +87,53 @@ fun DonatePromptScheduler(enabled: Boolean) {
     LaunchedEffect(playerConnection) {
         val ask = { launch { showWhenFree(lifecycle, sheet, otherSheets) } }
         val dataStore = context.dataStore
-        var newUserDone = dataStore.data.first()[DonateFirstPromptShownKey] == true
+        val initialPrefs = dataStore.data.first()
+        var newUserDone = initialPrefs[DonateFirstPromptShownKey] == true
+        var persistedPlaytimeMs = initialPrefs[DonatePlaytimeMsKey] ?: 0L
         var lastCountedId: String? = null
 
         combine(playerConnection.mediaMetadata, playerConnection.isPlaying) { metadata, playing ->
             metadata?.id.takeIf { playing }
         }.collectLatest { playingId ->
-            // restarts on every pause and track change, so only an unbroken stretch of play counts
             if (playingId == null) return@collectLatest
             var playedMs = 0L
-            while (!newUserDone || playingId != lastCountedId) {
-                delay(PlaytimeStepMs)
-                playedMs += PlaytimeStepMs
-                if (!isEnabled) continue
-                val now = System.currentTimeMillis()
+            var pendingFlushMs = 0L
+            try {
+                while (!newUserDone || playingId != lastCountedId) {
+                    delay(PlaytimeStepMs)
+                    playedMs += PlaytimeStepMs
+                    if (!isEnabled) continue
+                    val now = System.currentTimeMillis()
 
-                if (!newUserDone) {
-                    if (addPlaytime(dataStore, now, PlaytimeStepMs)) {
-                        newUserDone = true
-                        // this song already got its ask, it shouldn't also count toward a random one
-                        lastCountedId = playingId
-                        ask()
+                    if (!newUserDone) {
+                        // batch playtime in memory and flush every minute or at the threshold instead of writing disk every 10s
+                        pendingFlushMs += PlaytimeStepMs
+                        val totalSoFar = persistedPlaytimeMs + pendingFlushMs
+                        if (totalSoFar >= NewUserPlaytimeMs || pendingFlushMs >= 60_000L) {
+                            val chunk = pendingFlushMs
+                            pendingFlushMs = 0L
+                            persistedPlaytimeMs += chunk
+                            if (addPlaytime(dataStore, now, chunk)) {
+                                newUserDone = true
+                                lastCountedId = playingId
+                                ask()
+                            }
+                        }
+                        continue
                     }
-                    continue
-                }
 
-                if (playedMs < ListenThresholdMs) continue
-                lastCountedId = playingId
-                if (onSongListened(dataStore, now)) ask()
+                    if (playedMs < ListenThresholdMs) continue
+                    lastCountedId = playingId
+                    if (onSongListened(dataStore, now)) ask()
+                }
+            } finally {
+                if (!newUserDone && pendingFlushMs > 0L) {
+                    val chunk = pendingFlushMs
+                    persistedPlaytimeMs += chunk
+                    kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
+                        runCatching { addPlaytime(dataStore, System.currentTimeMillis(), chunk) }
+                    }
+                }
             }
         }
     }
@@ -143,11 +164,18 @@ private suspend fun addPlaytime(dataStore: DataStore<Preferences>, now: Long, st
 
 /** true if this week's app-open ask has come due and nothing was shown too recently */
 private suspend fun onAppOpened(dataStore: DataStore<Preferences>, now: Long): Boolean {
+    // check in memory first so opening the app never triggers a pointless datastore write
+    val snapshot = com.mochyy.mochymusic.utils.PreferencesCache.current(dataStore)
+    if (snapshot[DonateFirstPromptShownKey] != true) return false
+    val weekStart = snapshot[DonatePromptWindowStartKey] ?: 0L
+    val needsNewWeek = weekStart == 0L || now >= weekStart + WindowMs || snapshot[DonateOpenPromptAtKey] == null
+    val due = snapshot[DonateOpenPromptAtKey] ?: 0L
+    if (!needsNewWeek && (due == 0L || now < due || tooSoon(snapshot, now))) return false
     var show = false
     dataStore.edit { prefs ->
         if (!weekIsRunning(prefs, now)) return@edit
-        val due = prefs[DonateOpenPromptAtKey] ?: 0L
-        if (due == 0L || now < due || tooSoon(prefs, now)) return@edit
+        val currentDue = prefs[DonateOpenPromptAtKey] ?: 0L
+        if (currentDue == 0L || now < currentDue || tooSoon(prefs, now)) return@edit
         prefs[DonateOpenPromptAtKey] = 0L
         prefs[LastDonateShownTimeKey] = now
         show = true
@@ -157,6 +185,15 @@ private suspend fun onAppOpened(dataStore: DataStore<Preferences>, now: Long): B
 
 /** true if one of this week's random asks has come due on this listened-to song */
 private suspend fun onSongListened(dataStore: DataStore<Preferences>, now: Long): Boolean {
+    // skip the disk transaction on every song when no weekly slot is due yet
+    val snapshot = com.mochyy.mochymusic.utils.PreferencesCache.current(dataStore)
+    if (snapshot[DonateFirstPromptShownKey] != true) return false
+    val weekStart = snapshot[DonatePromptWindowStartKey] ?: 0L
+    val needsNewWeek = weekStart == 0L || now >= weekStart + WindowMs || snapshot[DonateOpenPromptAtKey] == null
+    if (!needsNewWeek) {
+        val hasDue = snapshot[DonatePromptSlotsKey].orEmpty().split(',').any { (it.toLongOrNull() ?: Long.MAX_VALUE) <= now }
+        if (!hasDue || tooSoon(snapshot, now)) return false
+    }
     var show = false
     dataStore.edit { prefs ->
         if (!weekIsRunning(prefs, now)) return@edit

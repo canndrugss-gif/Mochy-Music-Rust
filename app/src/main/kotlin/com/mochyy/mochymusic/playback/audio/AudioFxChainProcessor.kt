@@ -2,6 +2,8 @@ package com.mochyy.mochymusic.playback.audio
 
 import androidx.media3.common.audio.AudioProcessor
 import androidx.media3.common.util.UnstableApi
+import com.mochyy.mochymusic.modules.graph.AppRoutes
+import com.mochyy.mochymusic.modules.graph.AudioStage
 import com.mochyy.mochymusic.eq.audio.CustomEqualizerAudioProcessor
 import com.mochyy.mochymusic.eq.audio.EightDAudioProcessor
 import com.mochyy.mochymusic.eq.audio.LoudnessAudioProcessor
@@ -23,6 +25,7 @@ class AudioFxChainProcessor(
     private val reverb: ReverbAudioProcessor,
     private val loudness: LoudnessAudioProcessor,
     private val eightD: EightDAudioProcessor,
+    private val seatPan: com.mochyy.mochymusic.eq.audio.SeatPanAudioProcessor,
     private val silence: SilenceDetectorAudioProcessor,
     private val haptic: HapticAudioProcessor,
     private val crossmix: CrossmixTransitionAudioProcessor,
@@ -58,6 +61,7 @@ class AudioFxChainProcessor(
         tryConfigure(BitReverb, reverb)
         tryConfigure(BitLoudness, loudness)
         tryConfigure(BitEightD, eightD)
+        tryConfigure(BitSeat, seatPan)
         tryConfigure(BitSilence, silence)
         tryConfigure(BitHaptic, haptic)
         tryConfigure(BitCrossmix, crossmix)
@@ -68,6 +72,9 @@ class AudioFxChainProcessor(
     }
 
     override fun isActive(): Boolean = pendingMask != 0
+
+    @Volatile internal var providerId: String? = null
+    private var bypassed = emptySet<AudioStage>()
 
     override fun queueInput(inputBuffer: ByteBuffer) {
         val bytes = inputBuffer.remaining()
@@ -82,6 +89,16 @@ class AudioFxChainProcessor(
             return
         }
 
+        val route = providerId?.let { AppRoutes.plan.value.bypassedFx[it] }.orEmpty()
+        if (route !== bypassed) {
+            // Clear delayed samples once when cutting a stage, so reconnecting cannot replay old tails.
+            if (AudioStage.Spatial in route && AudioStage.Spatial !in bypassed && (activeMask and BitSpatial) != 0 && !spatial.requiresDownmix) spatial.flush()
+            if (AudioStage.Reverb in route && AudioStage.Reverb !in bypassed && (activeMask and BitReverb) != 0) reverb.flush()
+            if (AudioStage.Loudness in route && AudioStage.Loudness !in bypassed && (activeMask and BitLoudness) != 0) loudness.flush()
+            if (AudioStage.EightD in route && AudioStage.EightD !in bypassed && (activeMask and BitEightD) != 0) eightD.flush()
+            eq.routeBypassed = AudioStage.Equalizer in route
+            bypassed = route
+        }
         var cur = inputBuffer
         var owned = false
 
@@ -112,24 +129,29 @@ class AudioFxChainProcessor(
             cur = stage.getOutput()
             owned = true
         }
-        if ((activeMask and BitSpatial) != 0 && !spatial.canBypass()) {
+        if ((activeMask and BitSpatial) != 0 && (spatial.requiresDownmix || AudioStage.Spatial !in bypassed) && !spatial.canBypass()) {
             spatial.queueInput(cur)
             cur = spatial.getOutput()
             owned = true
         }
-        if ((activeMask and BitReverb) != 0 && !reverb.canBypass()) {
+        if ((activeMask and BitReverb) != 0 && AudioStage.Reverb !in bypassed && !reverb.canBypass()) {
             reverb.queueInput(cur)
             cur = reverb.getOutput()
             owned = true
         }
-        if ((activeMask and BitLoudness) != 0 && !loudness.canBypass()) {
+        if ((activeMask and BitLoudness) != 0 && AudioStage.Loudness !in bypassed && !loudness.canBypass()) {
             loudness.queueInput(cur)
             cur = loudness.getOutput()
             owned = true
         }
-        if ((activeMask and BitEightD) != 0 && !eightD.canBypass()) {
+        if ((activeMask and BitEightD) != 0 && AudioStage.EightD !in bypassed && !eightD.canBypass()) {
             eightD.queueInput(cur)
             cur = eightD.getOutput()
+            owned = true
+        }
+        if ((activeMask and BitSeat) != 0 && !seatPan.canBypass()) {
+            seatPan.queueInput(cur)
+            cur = seatPan.getOutput()
             owned = true
         }
         if ((activeMask and BitSilence) != 0 && !silence.canBypass()) {
@@ -173,6 +195,7 @@ class AudioFxChainProcessor(
         if ((activeMask and BitReverb) != 0) reverb.queueEndOfStream()
         if ((activeMask and BitLoudness) != 0) loudness.queueEndOfStream()
         if ((activeMask and BitEightD) != 0) eightD.queueEndOfStream()
+        if ((activeMask and BitSeat) != 0) seatPan.queueEndOfStream()
         if ((activeMask and BitSilence) != 0) silence.queueEndOfStream()
         if ((activeMask and BitHaptic) != 0) haptic.queueEndOfStream()
         if ((activeMask and BitCrossmix) != 0) crossmix.queueEndOfStream()
@@ -199,6 +222,7 @@ class AudioFxChainProcessor(
         if ((activeMask and BitReverb) != 0) reverb.flush()
         if ((activeMask and BitLoudness) != 0) loudness.flush()
         if ((activeMask and BitEightD) != 0) eightD.flush()
+        if ((activeMask and BitSeat) != 0) seatPan.flush()
         if ((activeMask and BitSilence) != 0) silence.flush()
         if ((activeMask and BitHaptic) != 0) haptic.flush()
         if ((activeMask and BitCrossmix) != 0) crossmix.flush()
@@ -217,6 +241,7 @@ class AudioFxChainProcessor(
         reverb.reset()
         loudness.reset()
         eightD.reset()
+        seatPan.reset()
         silence.reset()
         haptic.reset()
         crossmix.reset()
@@ -234,5 +259,6 @@ class AudioFxChainProcessor(
         private const val BitSilence = 1 shl 7
         private const val BitHaptic = 1 shl 8
         private const val BitCrossmix = 1 shl 9
+        private const val BitSeat = 1 shl 10
     }
 }

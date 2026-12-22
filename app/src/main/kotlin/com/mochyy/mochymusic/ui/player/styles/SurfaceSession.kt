@@ -135,6 +135,27 @@ internal object SurfaceSession {
             requestedAsset = null
             requestedDataDir = null
             requestedExtras = emptyList()
+            buffers?.forEach { it.recycle() }
+            buffers = null
+            images = null
+            pixelScratch = null
+            state = SurfaceState.Idle
+            lock.notifyAll()
+        }
+    }
+
+    // tears down idle surface thread and bitmaps when no screen is attached so background playback holds zero module surface memory
+    fun trimMemory() {
+        synchronized(lock) {
+            if (attachedCount > 0) return
+            stopped = true
+            setPausedLocked(true)
+            bridge = null
+            thread = null
+            requestedAsset = null
+            requestedDataDir = null
+            requestedExtras = emptyList()
+            buffers?.forEach { it.recycle() }
             buffers = null
             images = null
             pixelScratch = null
@@ -260,7 +281,11 @@ internal object SurfaceSession {
     internal fun sanitizeError(raw: String?): String {
         val redacted = SecretGuard.redact(raw.orEmpty())
         val cleaned = redacted.replace(ControlChars, " ").trim().take(MaxErrorChars)
-        return cleaned.ifBlank { "engine error" }
+        return cleaned.ifBlank {
+            runCatching {
+                com.mochyy.mochymusic.App.string(com.mochyy.mochymusic.R.string.final_surface_engine_error)
+            }.getOrDefault("engine error")
+        }
     }
 
     private const val Tag = "ModuleSurface"
