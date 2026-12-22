@@ -169,7 +169,7 @@ internal fun ArtistBanner(
         ImageRequest.Builder(context).data(photoUrl).crossfade(250).build()
     }
     var stillShown by remember(stillUrl) { mutableStateOf(false) }
-    val stillAlpha by animateFloatAsState(
+    val stillAlpha = animateFloatAsState(
         targetValue = if (stillShown) 1f else 0f,
         animationSpec = tween(450),
         label = "artistStill",
@@ -220,16 +220,17 @@ internal fun ArtistBanner(
                         modifier = Modifier.lookCover()
                             .fillMaxSize()
                             .graphicsLayer {
-                                alpha = stillAlpha
+                                alpha = stillAlpha.value
                                 compositingStrategy = CompositingStrategy.ModulateAlpha
                             },
                     )
                 }
-                if (motionUrl != null) {
+                if (motionUrl != null && !com.mochyy.mochymusic.LocalAppContentObscured.current.value) {
                     CanvasArtworkPlayer(
                         primaryUrl = motionUrl,
                         fallbackUrl = null,
                         isPlaying = motionPlaying,
+                        maxSizePx = 720,
                         modifier = Modifier.lookCover().fillMaxSize(),
                     )
                 }

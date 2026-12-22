@@ -48,6 +48,7 @@ import com.mochyy.mochymusic.module.bridge.shared.HostBridge
 import com.mochyy.mochymusic.module.bridge.shared.ModuleBridge
 import com.mochyy.mochymusic.module.bridge.shared.SurfaceBridge
 import com.mochyy.mochymusic.module.catalog.AccountInfo
+import com.mochyy.mochymusic.module.catalog.CatalogAccount
 import com.mochyy.mochymusic.module.catalog.AlbumItem
 import com.mochyy.mochymusic.module.catalog.AlbumPage
 import com.mochyy.mochymusic.module.catalog.ArtistEditorial
@@ -124,6 +125,12 @@ open class BridgedModule private constructor(private val bridge: ModuleBridge, a
     override val flairs = about.flairs
     val itemsLabel: String = about.itemsLabel
     val itemsAbout: String = about.itemsAbout
+
+    val supportsLibExpose = about.libExpose
+
+    suspend fun startPlaylistSync() {
+        if (supportsLibExpose) call("libExpose.start")
+    }
 
     val supportsCatalog: Boolean = about.isCatalog
     val supportsMultiLyrics: Boolean = about.isMultiLyrics
@@ -534,6 +541,9 @@ open class BridgedModule private constructor(private val bridge: ModuleBridge, a
     override suspend fun accountInfo(): AccountInfo? =
         Wire.decodeOrNull(call("accountInfo"))
 
+    override suspend fun accounts(): List<CatalogAccount> =
+        Wire.decodeOrDefault(call("accounts"), emptyList())
+
     override suspend fun musicHistory(hlOverride: String?, maxRequests: Int): HistoryPage? =
         Wire.decodeOrNull(call("musicHistory", buildJsonObject {
             put("hlOverride", hlOverride)
@@ -674,6 +684,9 @@ open class BridgedModule private constructor(private val bridge: ModuleBridge, a
     }
 
     private class HostEnd(private val host: ModuleHost) : HostBridge {
+        override fun playlists(request: String): String =
+            (host as? com.mochyy.mochymusic.module.LibExpose.Host)?.playlists(request) ?: com.mochyy.mochymusic.module.LibExpose.UNAVAILABLE
+
         override fun get(key: String): String? = host.storage.get(key)
 
         override fun set(key: String, value: String?) = host.storage.set(key, value)

@@ -35,6 +35,7 @@ internal data class SettingsCategoryDef(
 
 internal val SettingsCategoriesCatalog: List<SettingsCategoryDef> = listOf(
     SettingsCategoryDef("audio_lab", "audio_lab", R.string.settings_audio_lab_category, R.drawable.equalizer),
+    SettingsCategoryDef("audio_quality", "audio_quality", R.string.aq_page_title, R.drawable.graphic_eq),
     SettingsCategoryDef("playback", PlaybackSettingsRoute, R.string.settings_playback_category, R.drawable.play),
     SettingsCategoryDef("now_playing", NowPlayingSettingsRoute, R.string.settings_now_playing, R.drawable.lyrics),
     SettingsCategoryDef("behaviour", "general_settings", R.string.settings_app_behaviour, R.drawable.settings),
@@ -51,6 +52,7 @@ internal fun findSettingsCategory(raw: String): SettingsCategoryDef? {
     val clean = raw.trim().lowercase().replace('-', '_')
     val mapped = when (clean) {
         "audio", "audiolab", "audio_lab" -> "audio_lab"
+        "audio_quality", "audioquality", "quality" -> "audio_quality"
         "playback", "playback_settings" -> "playback"
         "now_playing", "nowplaying", "now_playing_settings", "lyrics" -> "now_playing"
         "behaviour", "behavior", "general", "general_settings", "app_behaviour" -> "behaviour"
@@ -76,6 +78,9 @@ internal val LocalizedSettingsTitles = mapOf(
     "Animation" to R.string.appearance_animation,
     "Lyrics animation" to R.string.appearance_lyrics_animation,
     "Larp mode" to R.string.larp_mode,
+    "Preload mochy" to R.string.settings_preload_animations,
+    "Haptics" to R.string.settings_haptics,
+    "Haptic sensitivity" to R.string.settings_haptics_sensitivity,
     "Disable App Updates notice" to R.string.settings_updates_notice,
     "Offline mode" to R.string.settings_offline_mode,
     "Data saver" to R.string.settings_data_saver,
@@ -92,6 +97,10 @@ internal val LocalizedSettingsTitles = mapOf(
     "Don't skip on failure" to R.string.settings_dont_skip_failure,
     "Skip timeout failure" to R.string.settings_skip_timeout,
     "Skip Silence" to R.string.playback_skip_silence,
+    "Preload from modules" to R.string.settings_preload_modules,
+    "Whole next song" to R.string.settings_preload_whole,
+    "Songs ahead" to R.string.settings_preload_ahead,
+    "Seconds ahead" to R.string.settings_preload_seconds,
     "Audio format badge" to R.string.appearance_format_badge,
     "Show sample rate" to R.string.appearance_sample_rate,
     "Always enable Youtube background" to R.string.appearance_youtube_background,
@@ -104,6 +113,12 @@ internal val LocalizedSettingsTitles = mapOf(
     "Hi-res output" to R.string.playback_hires,
     "Hi-fi resampler" to R.string.playback_hifi,
     "Audio Lab" to R.string.settings_audio_lab_category,
+    "Audio Quality" to R.string.aq_page_title,
+    "Use only studio version" to R.string.aq_studio_only,
+    "Play low quality first to replace loading lossless file" to R.string.aq_fast_start_upgrade,
+    "Provider wait" to R.string.aq_provider_wait,
+    "Streaming Order" to R.string.aq_streaming_order,
+    "Download Order" to R.string.aq_download_order,
     "Modules" to R.string.settings_modules_category,
     "Storage" to R.string.storage,
     "App behaviour" to R.string.settings_app_behaviour,
@@ -121,6 +136,39 @@ internal val LocalizedSettingsTitles = mapOf(
     "Swipe left" to R.string.customise_swipe_left,
     "Swipe down anywhere to close" to R.string.customise_swipe_down_anywhere,
     "Open with your finger" to R.string.customise_swipe_up_follows,
+    "Preload from source modules" to R.string.settings_preload_modules,
+    "Preload the whole next song" to R.string.settings_preload_whole,
+    "Whole song on mobile data" to R.string.final_settings_search_preload_whole_mobile,
+    "Songs ahead to preload" to R.string.settings_preload_ahead,
+    "Seconds of next song to preload" to R.string.settings_preload_seconds,
+    "Songs ahead on mobile data" to R.string.final_settings_search_preload_ahead_mobile,
+    "Seconds on mobile data" to R.string.final_settings_search_preload_seconds_mobile,
+    "Transition" to R.string.lab_transition,
+    "Blend skips" to R.string.settings_blend_skips,
+    "Equalizer" to R.string.lab_equalizer,
+    "AutoEQ" to R.string.eqx_tab_autoeq,
+    "Reverb" to R.string.lab_effect_reverb,
+    "Loudness" to R.string.lab_effect_loudness,
+    "Audio Normalization" to R.string.audio_normalization,
+    "Spatial audio" to R.string.fx_spatial_title,
+    "Playback speed" to R.string.fx_speed_title,
+    "Exponential volume" to R.string.fx_volume_title,
+    "Provider order" to R.string.final_settings_search_provider_order,
+    "Now Playing" to R.string.now_playing,
+    "Send likes" to R.string.scrobble_send_likes,
+    "Music cache limit" to R.string.storage_cache_limit,
+    "Manage downloads" to R.string.storage_manage_downloads,
+    "Remove all downloads" to R.string.storage_remove_downloads,
+    "Device integration" to R.string.devices_title,
+    "Import & sync" to R.string.experimental_import_sync_title,
+    "Big disc cover styles" to R.string.experimental_big_disc_title,
+    "Music haptics" to R.string.experimental_music_haptics_title,
+    "Cipher" to R.string.experimental_cipher_title,
+    "Playback diagnostics" to R.string.experimental_playback_diagnostics_title,
+    "Repeat initial setup" to R.string.experimental_repeat_setup_title,
+    "Cache floatie" to R.string.experimental_cache_floatie_title,
+    "Show where songs play from" to R.string.experimental_show_stream_source_title,
+    "Force playback" to R.string.experimental_force_playback_title,
 )
 
 internal val LocalizedSettingsPages = mapOf(
@@ -131,8 +179,12 @@ internal val LocalizedSettingsPages = mapOf(
     "Storage" to R.string.storage,
     "Security & privacy" to R.string.security_settings,
     "Audio Lab" to R.string.settings_audio_lab_category,
+    "Audio Quality" to R.string.aq_page_title,
     "Modules" to R.string.settings_modules_category,
     "Integrations" to R.string.integrations,
+    "Module Manager" to R.string.final_settings_search_page_module_manager,
+    "Experimental" to R.string.experimental_settings_title,
+    "Import & sync" to R.string.experimental_import_sync_title,
 )
 
 internal val SettingsIndex = listOf(
@@ -161,7 +213,10 @@ internal val SettingsIndex = listOf(
     // App behaviour
     SettingsEntry("App behaviour", "App behaviour", "general_settings", "general app language updates network data library privacy"),
     SettingsEntry("Larp mode", "App behaviour", "general_settings", "larp 67 flac 768 khz wadax atlantis dac hi-res lossless bit-perfect flex"),
+    SettingsEntry("Preload mochy", "App behaviour", "general_settings", "preload motion startup loading smooth transitions blur performance", R.string.settings_preload_animations),
     SettingsEntry("App language", "App behaviour", "general_settings", "language bahasa locale device system indonesia english translate", R.string.app_language),
+    SettingsEntry("Haptics", "App behaviour", "general_settings", "haptics vibration tactile feedback touch buzz click feel disable off", R.string.settings_haptics),
+    SettingsEntry("Haptic sensitivity", "App behaviour", "general_settings", "haptic sensitivity strength gentle strong vibration tactile intensity", R.string.settings_haptics_sensitivity),
     SettingsEntry("Disable App Updates notice", "App behaviour", "general_settings", "update popup notification updater"),
     SettingsEntry("Offline mode", "App behaviour", "general_settings", "play downloaded cache offline"),
     SettingsEntry("Data saver", "App behaviour", "general_settings", "data saver mobile metered cellular bandwidth lower quality canvas video"),
@@ -173,6 +228,8 @@ internal val SettingsIndex = listOf(
     SettingsEntry("Override lyrics sorting", "App behaviour", "general_settings", "lyrics sources provider order sort priority duet word sync apple music", R.string.settings_lyrics_sources),
     SettingsEntry("Hide AI music", "App behaviour", "general_settings", "ai artificial intelligence generated cover suno udio slop filter recommendations radio autoplay home", R.string.settings_hide_ai_music),
     SettingsEntry("Artists you marked as AI", "App behaviour", "general_settings", "ai artists hidden blocked marked show again unblock recommendations", R.string.settings_ai_artists),
+    SettingsEntry("Blocked artists", "App behaviour", "general_settings", "block blocked artists hide unblock recommendations dont recommend", R.string.blocked_artists_title),
+    SettingsEntry("Chy'Logs", "App behaviour", "general_settings", "logs log logcat debug crash anr playback report bug chylog", R.string.chylog_title),
 
     // Playback
     SettingsEntry("Playback", "Playback", PlaybackSettingsRoute, "background bluetooth shuffle skip silence mute queue failure"),
@@ -184,6 +241,13 @@ internal val SettingsIndex = listOf(
     SettingsEntry("Keep shuffle on", "Playback", PlaybackSettingsRoute, "shuffle persistent random keep new playlist"),
     SettingsEntry("Up next from", "Playback", PlaybackSettingsRoute, "up next autoplay radio queue recommendations station apple music youtube library", R.string.settings_up_next_from),
     SettingsEntry("Skip Silence", "Playback", PlaybackSettingsRoute, "silence trim gap interval"),
+    SettingsEntry("Preload from source modules", "Playback", PlaybackSettingsRoute, "preload prefetch next song module provider source data smooth skip"),
+    SettingsEntry("Preload the whole next song", "Playback", PlaybackSettingsRoute, "preload prefetch whole full next song wifi download data"),
+    SettingsEntry("Whole song on mobile data", "Playback", PlaybackSettingsRoute, "preload prefetch whole full next song mobile cellular unlimited data metered"),
+    SettingsEntry("Songs ahead to preload", "Playback", PlaybackSettingsRoute, "preload prefetch songs ahead queue upcoming count data"),
+    SettingsEntry("Seconds of next song to preload", "Playback", PlaybackSettingsRoute, "preload prefetch seconds buffer length next song data"),
+    SettingsEntry("Songs ahead on mobile data", "Playback", PlaybackSettingsRoute, "preload prefetch songs ahead mobile cellular data metered"),
+    SettingsEntry("Seconds on mobile data", "Playback", PlaybackSettingsRoute, "preload prefetch seconds mobile cellular data metered"),
     SettingsEntry("Don't skip on failure", "Playback", PlaybackSettingsRoute, "fail stream error stay skip"),
     SettingsEntry("Skip timeout failure", "Playback", PlaybackSettingsRoute, "skip timeout seconds failed stream"),
 
@@ -209,13 +273,20 @@ internal val SettingsIndex = listOf(
     SettingsEntry("Sharpest animated covers", "Now playing", NowPlayingSettingsRoute, "canvas animated cover motion apple music quality hd 4k sharp resolution", R.string.canvas_best_quality),
     SettingsEntry("Keep animated covers", "Now playing", NowPlayingSettingsRoute, "canvas animated cover keep cache save storage data spotify apple music offline", R.string.canvas_keep),
 
+    // Audio Quality
+    SettingsEntry("Audio Quality", "Audio Quality", "audio_quality", "bitrate stream high low medium auto lossless hi-res flac opus monochrome download order quality"),
+    SettingsEntry("Use only studio version", "Audio Quality", "audio_quality", "music video mv omv audio studio album version skit official", R.string.aq_studio_only),
+    SettingsEntry("Play low quality first to replace loading lossless file", "Audio Quality", "audio_quality", "fast start upgrade opus flac crossfade seamless lossless auto upgrade streaming", R.string.aq_fast_start_upgrade),
+    SettingsEntry("Provider wait", "Audio Quality", "audio_quality", "timeout wait slow loading monochrome provider seconds minute lossless", R.string.aq_provider_wait),
+    SettingsEntry("Streaming Order", "Audio Quality", "audio_quality", "source provider order apple music monochrome youtube navidrome priority reorder", R.string.aq_streaming_order),
+    SettingsEntry("Download Order", "Audio Quality", "audio_quality", "download source provider order unavailable fallback reorder", R.string.aq_download_order),
+
     // Audio Lab
-    SettingsEntry("Audio Lab", "Audio Lab", "audio_lab", "sound effects equalizer fx quality"),
+    SettingsEntry("Audio Lab", "Audio Lab", "audio_lab", "sound effects equalizer fx"),
     SettingsEntry("Transition", "Audio Lab", "crossmix_settings", "crossfade crossmix automix transition gapless blend"),
     SettingsEntry("Blend skips", "Audio Lab", "crossmix_settings", "skip next previous back crossfade seamless preload transition fade blend"),
     SettingsEntry("Equalizer", "Audio Lab", "equalizer", "eq bass treble band parametric graph autoeq headphones correction preset"),
     SettingsEntry("AutoEQ", "Audio Lab", "equalizer", "headphones earbuds correction harman database model"),
-    SettingsEntry("Audio Quality", "Audio Lab", "audio_quality", "bitrate stream high low lossless hi-res flac monochrome"),
     SettingsEntry("Audio Pass", "Audio Lab", "audio_pass", "dac usb output headphones bluetooth codec bit perfect exclusive"),
     SettingsEntry("Prefer USB DAC", "Audio Lab", "audio_pass", "usb dac headphones output external audio"),
     SettingsEntry("USB DAC passthrough", "Audio Lab", "audio_pass", "bit perfect bitperfect passthrough sample rate dac usb resample"),
@@ -234,8 +305,8 @@ internal val SettingsIndex = listOf(
     SettingsEntry("Apple Music", "Module Manager", "module/applemusic", "apple music itunes subscription stream aac playlists albums history"),
     SettingsEntry("Spotify", "Module Manager", "module/spotify", "spotify module import playlists albums canvas links"),
     SettingsEntry("Monochrome", "Module Manager", "module/monochrome", "monochrome lossless flac hi-res tidal"),
-    SettingsEntry("Provider order", "Audio Lab", "audio_quality", "source order apple music monochrome youtube priority"),
-    SettingsEntry("YouTube Music", "Audio Lab", "audio_quality", "youtube turn off disable provider only monochrome apple music"),
+    SettingsEntry("Provider order", "Audio Quality", "audio_quality", "source order apple music monochrome youtube priority"),
+    SettingsEntry("YouTube Music", "Audio Quality", "audio_quality", "youtube turn off disable provider only monochrome apple music"),
 
     // Integrations
     SettingsEntry("YouTube Music", "Integrations", YouTubeSyncRoute, "youtube ytm sync account sign in likes library playlists history"),
@@ -260,9 +331,9 @@ internal val SettingsIndex = listOf(
     SettingsEntry("Passcode lock", "Security & privacy", SecuritySettingsRoute, "lock pin passcode password profile start open", R.string.security_passcode_lock),
     SettingsEntry("Hide from screenshots", "Security & privacy", SecuritySettingsRoute, "screenshot screen recording record black secure recents preview drm", R.string.disable_screenshot),
     SettingsEntry("Block audio recording", "Security & privacy", SecuritySettingsRoute, "audio record capture screen recorder rip drm internal sound", R.string.security_block_audio),
+    SettingsEntry("Allow untrusted script modules", "Security & privacy", SecuritySettingsRoute, "unsigned unverified script zip sandbox modules permission", R.string.security_allow_unverified),
     SettingsEntry("Allow HTTP", "Security & privacy", SecuritySettingsRoute, "http plain cleartext termux localhost 127.0.0.1 local server port home network lan nas tailscale self hosted module", R.string.security_allow_http),
     SettingsEntry("Local network & Tailscale", "Security & privacy", SecuritySettingsRoute, "local network lan tailscale nas home server navidrome self hosted module", R.string.module_local_network),
-    SettingsEntry("Allow unverified script modules", "Security & privacy", SecuritySettingsRoute, "unverified unsigned script code module bypass signing key sideload third party apk", R.string.security_allow_unverified),
 
     // Experimental & devices
     SettingsEntry("Device integration", "Import & sync", DeviceIntegrationRoute, "tv television android tv google tv phone tablet car head unit pair link sync stream downloads big screen remote control devices"),
@@ -272,18 +343,46 @@ internal val SettingsIndex = listOf(
     SettingsEntry("Cipher", "Experimental", "experimental_settings", "player script signature refresh"),
     SettingsEntry("Playback diagnostics", "Experimental", "experimental_settings", "logs potoken stream client debug"),
     SettingsEntry("Repeat initial setup", "Experimental", "experimental_settings", "onboarding wizard setup"),
+    SettingsEntry("Cache floatie", "Experimental", "experimental_settings", "cache cached saved preload overlay floating debug buffer"),
     SettingsEntry("Show where songs play from", "Experimental", "experimental_settings", "source banner toast apple music monochrome youtube"),
     SettingsEntry("Force playback", "Experimental", "experimental_settings", "fallback skip error stream failed youtube"),
 )
 
+private data class IndexedSetting(
+    val entry: SettingsEntry,
+    val localizedTitle: String,
+    val localizedPage: String,
+)
+
+private data class CatalogIndex(val locale: String, val entries: List<IndexedSetting>)
+
+@Volatile
+private var cachedCatalogIndex: CatalogIndex? = null
+
+// resolve every setting's localized title and page name once per locale so typing never calls getString 200 times per keystroke
+private fun indexedSettings(context: Context): List<IndexedSetting> {
+    val locale = context.resources.configuration.locales.toLanguageTags()
+    val existing = cachedCatalogIndex
+    if (existing?.locale == locale) return existing.entries
+    val built = SettingsIndex.map { entry ->
+        val locTitle = (entry.titleRes ?: LocalizedSettingsTitles[entry.title])?.let(context::getString).orEmpty()
+        val locPage = (entry.pageRes ?: LocalizedSettingsPages[entry.page])?.let(context::getString).orEmpty()
+        IndexedSetting(entry, locTitle, locPage)
+    }
+    cachedCatalogIndex = CatalogIndex(locale, built)
+    return built
+}
+
 internal fun searchSettings(context: Context, query: String): List<SettingsEntry> {
     val q = query.trim()
     if (q.isBlank()) return emptyList()
-    return SettingsIndex.filter {
-        it.title.contains(q, ignoreCase = true) ||
-            (it.titleRes ?: LocalizedSettingsTitles[it.title])?.let { id -> context.getString(id).contains(q, ignoreCase = true) } == true ||
-            (it.pageRes ?: LocalizedSettingsPages[it.page])?.let { id -> context.getString(id).contains(q, ignoreCase = true) } == true ||
-            it.keywords.contains(q, ignoreCase = true) ||
-            it.page.contains(q, ignoreCase = true)
+    return indexedSettings(context).mapNotNull { item ->
+        val entry = item.entry
+        val match = entry.title.contains(q, ignoreCase = true) ||
+            item.localizedTitle.contains(q, ignoreCase = true) ||
+            item.localizedPage.contains(q, ignoreCase = true) ||
+            entry.keywords.contains(q, ignoreCase = true) ||
+            entry.page.contains(q, ignoreCase = true)
+        if (match) entry else null
     }
 }
