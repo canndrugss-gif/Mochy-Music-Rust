@@ -53,6 +53,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
@@ -148,6 +149,45 @@ private class PillPress {
     var normalizedY = 0f
 }
 
+// immutable clip shape so Compose graphicsLayer always invalidates its RenderNode outline whenever sheet progress changes
+@androidx.compose.runtime.Immutable
+private data class SheetClipShape(
+    val left: Float,
+    val right: Float,
+    val visibleHeight: Float,
+    val cr: Float,
+) : androidx.compose.ui.graphics.Shape {
+    override fun createOutline(
+        size: androidx.compose.ui.geometry.Size,
+        layoutDirection: androidx.compose.ui.unit.LayoutDirection,
+        density: androidx.compose.ui.unit.Density,
+    ): androidx.compose.ui.graphics.Outline = androidx.compose.ui.graphics.Outline.Rounded(
+        androidx.compose.ui.geometry.RoundRect(
+            left = left,
+            top = 0f,
+            right = size.width - right,
+            bottom = visibleHeight,
+            cornerRadius = androidx.compose.ui.geometry.CornerRadius(cr, cr),
+        )
+    )
+}
+
+private class SheetClipShapeCache {
+    private var cached = SheetClipShape(0f, 0f, 0f, 0f)
+
+    fun get(left: Float, right: Float, visibleHeight: Float, cr: Float): SheetClipShape {
+        val cur = cached
+        if (kotlin.math.abs(cur.left - left) < 0.01f &&
+            kotlin.math.abs(cur.right - right) < 0.01f &&
+            kotlin.math.abs(cur.visibleHeight - visibleHeight) < 0.01f &&
+            kotlin.math.abs(cur.cr - cr) < 0.01f
+        ) {
+            return cur
+        }
+        return SheetClipShape(left, right, visibleHeight, cr).also { cached = it }
+    }
+}
+
 /** Where the pill sheet sits, and its tilt under a press. The sheet and its shadow share this. */
 private fun androidx.compose.ui.graphics.GraphicsLayerScope.placeSheet(state: BottomSheetState, pillPress: PillPress, pillHeight: Dp) {
     translationY = (state.expandedBound - state.value).toPx()
@@ -196,6 +236,20 @@ fun BottomSheet(
     content: @Composable BoxScope.() -> Unit,
 ) {
     val density = LocalDensity.current
+    val haptics = LocalMochyHaptics.current
+    LaunchedEffect(state, haptics) {
+        var prevExpanded = state.isExpandedOrExpanding
+        var prevDismissed = state.isDismissed
+        snapshotFlow { state.isExpandedOrExpanding to state.isDismissed }.collect { (exp, dis) ->
+            if (exp && !prevExpanded) {
+                haptics.play(HapticCue.SHEET_OPEN)
+            } else if ((!exp && prevExpanded) || (dis && !prevDismissed)) {
+                haptics.play(HapticCue.SHEET_CLOSE)
+            }
+            prevExpanded = exp
+            prevDismissed = dis
+        }
+    }
     val currentDragsWhenOpen by androidx.compose.runtime.rememberUpdatedState(dragsWhenOpen)
     val currentSwipe by androidx.compose.runtime.rememberUpdatedState(expandedSwipe)
     val currentSideSwipe by androidx.compose.runtime.rememberUpdatedState(collapsedSwipe)
@@ -341,39 +395,15 @@ fun BottomSheet(
                 else -> PillCornerRadius
             }
 
-            val sheetClipShape = remember {
-                object : androidx.compose.ui.graphics.Shape {
-                    var left = 0f
-                    var right = 0f
-                    var visibleHeight = 0f
-                    var cr = 0f
-
-                    override fun createOutline(
-                        size: androidx.compose.ui.geometry.Size,
-                        layoutDirection: androidx.compose.ui.unit.LayoutDirection,
-                        density: androidx.compose.ui.unit.Density
-                    ): androidx.compose.ui.graphics.Outline {
-                        return androidx.compose.ui.graphics.Outline.Rounded(
-                            androidx.compose.ui.geometry.RoundRect(
-                                left = left,
-                                top = 0f,
-                                right = size.width - right,
-                                bottom = visibleHeight,
-                                cornerRadius = androidx.compose.ui.geometry.CornerRadius(cr, cr)
-                            )
-                        )
-                    }
-                }
-            }
+            val sheetClipCache = remember { SheetClipShapeCache() }
 
             // pressing the mini player tilts it toward the finger, in the sheet's own layer so the clip tilts with it and kept through the open so the tilt eases out instead of snapping flat
             val pillPress = remember { PillPress() }
 
-            Box(
-                modifier = modifier
-                    .then(if (state.isExpanded) expandedModifier else Modifier)
-                    .fillMaxSize()
-                    .nestedScroll(remember(state) { state.preUpPostDownNestedScrollConnection })
+            SheetExpandedHost(
+                state = state,
+                modifier = modifier,
+                expandedModifier = expandedModifier,
             ) {
 
                 // the mini player's faint shadow, a layer of its own placed and tilted like the sheet because the sheet's clip would cut it off, it stays the pill's size
@@ -386,33 +416,14 @@ fun BottomSheet(
                         .height(state.expandedBound)
                         .graphicsLayer {
                             val p = state.progress.coerceIn(0f, 1f)
-                            sheetClipShape.cr = androidx.compose.ui.unit.lerp(pillCorner, 0.dp, p).toPx()
-                            sheetClipShape.left = androidx.compose.ui.unit.lerp(pillFrame.start, 0.dp, p).toPx()
-                            sheetClipShape.right = androidx.compose.ui.unit.lerp(pillFrame.end, 0.dp, p).toPx()
-                            sheetClipShape.visibleHeight = androidx.compose.ui.unit.lerp(currentPillFrame.height, state.expandedBound, p).toPx()
-
-                            shape = sheetClipShape
+                            shape = sheetClipCache.get(
+                                left = androidx.compose.ui.unit.lerp(pillFrame.start, 0.dp, p).toPx(),
+                                right = androidx.compose.ui.unit.lerp(pillFrame.end, 0.dp, p).toPx(),
+                                visibleHeight = androidx.compose.ui.unit.lerp(currentPillFrame.height, state.expandedBound, p).toPx(),
+                                cr = androidx.compose.ui.unit.lerp(pillCorner, 0.dp, p).toPx(),
+                            )
                             clip = true
                             placeSheet(state, pillPress, currentPillFrame.height)
-                        }
-                        .drawWithContent {
-                            drawContent()
-                            val p = state.progress.coerceIn(0f, 1f)
-                            // the pill's hairline fades out as it opens (it used to drop in one frame at 5%); the wide bar draws its own round both halves
-                            val edge = 1f - p / PillEdgeFadeEnd
-                            if (edge > 0f && !pillFrame.merged && moduleGlass?.outline != false) {
-                                val left = androidx.compose.ui.unit.lerp(pillFrame.start, 0.dp, p).toPx()
-                                val right = androidx.compose.ui.unit.lerp(pillFrame.end, 0.dp, p).toPx()
-                                drawChromeOutline(
-                                    topLeft = androidx.compose.ui.geometry.Offset(left, 0f),
-                                    size = androidx.compose.ui.geometry.Size(
-                                        size.width - left - right,
-                                        androidx.compose.ui.unit.lerp(currentPillFrame.height, state.expandedBound, p).toPx(),
-                                    ),
-                                    cornerRadius = androidx.compose.ui.unit.lerp(pillCorner, 0.dp, p).toPx(),
-                                    alpha = edge,
-                                )
-                            }
                         }
                         .pointerInput(state, isExpandable) {
                             if (!isExpandable) return@pointerInput
@@ -710,11 +721,12 @@ fun BottomSheet(
                     }
 
                     if (showControls) {
+                        val revealSpan = contentRevealOver.coerceAtLeast(0.001f)
                         Box(
                             modifier = Modifier
                                 .fillMaxSize()
                                 .graphicsLayer {
-                                    val p = ((state.progress.coerceIn(0f, 1f) - 0.25f) / 0.60f).coerceIn(0f, 1f)
+                                    val p = ((state.progress.coerceIn(0f, 1f) - contentRevealFrom) / revealSpan).coerceIn(0f, 1f)
                                     alpha = lookFade(p)
                                     if (LookTheme.glitchMotion && p > 0f && p < 1f) {
                                         val q = stepProgress(p, 260)
@@ -725,6 +737,14 @@ fun BottomSheet(
                         ) {
                             content()
                         }
+                    }
+
+                    if (!pillFrame.merged && moduleGlass?.outline != false) {
+                        PillHairlineOverlay(
+                            state = state,
+                            pillFrame = pillFrame,
+                            pillCorner = pillCorner,
+                        )
                     }
                 }
 
@@ -753,6 +773,56 @@ fun BottomSheet(
             }
         }
     }
+
+// isolates the expanded flag read so settling open or starting close never recomposes the whole sheet, and keeps expandedModifier attached across a pull-down drag so detaching it mid-drag doesn't cancel the gesture
+@Composable
+private fun SheetExpandedHost(
+    state: BottomSheetState,
+    modifier: Modifier,
+    expandedModifier: Modifier,
+    content: @Composable BoxScope.() -> Unit,
+) {
+    Box(
+        modifier = modifier
+            .then(if (state.isExpandedOrExpanding) expandedModifier else Modifier)
+            .fillMaxSize()
+            .nestedScroll(remember(state) { state.preUpPostDownNestedScrollConnection }),
+        content = content,
+    )
+}
+
+// draws the mini pill hairline only during the first eight percent of the open so progress reads stop past that mark
+@Composable
+private fun BoxScope.PillHairlineOverlay(
+    state: BottomSheetState,
+    pillFrame: MiniPillFrame,
+    pillCorner: Dp,
+) {
+    val showHairline by remember(state) { derivedStateOf { state.progress < PillEdgeFadeEnd } }
+    if (!showHairline) return
+    val currentPillFrame by androidx.compose.runtime.rememberUpdatedState(pillFrame)
+    androidx.compose.foundation.layout.Spacer(
+        modifier = Modifier
+            .matchParentSize()
+            .drawBehind {
+                val p = state.progress.coerceIn(0f, 1f)
+                val edge = 1f - p / PillEdgeFadeEnd
+                if (edge > 0f) {
+                    val left = androidx.compose.ui.unit.lerp(currentPillFrame.start, 0.dp, p).toPx()
+                    val right = androidx.compose.ui.unit.lerp(currentPillFrame.end, 0.dp, p).toPx()
+                    drawChromeOutline(
+                        topLeft = androidx.compose.ui.geometry.Offset(left, 0f),
+                        size = androidx.compose.ui.geometry.Size(
+                            size.width - left - right,
+                            androidx.compose.ui.unit.lerp(currentPillFrame.height, state.expandedBound, p).toPx(),
+                        ),
+                        cornerRadius = androidx.compose.ui.unit.lerp(pillCorner, 0.dp, p).toPx(),
+                        alpha = edge,
+                    )
+                }
+            },
+    )
+}
 
 // its own function, so showing or hiding when dismissed recomposes only this while keeping the shadow node mounted across drags
 @Composable
@@ -819,12 +889,19 @@ private suspend fun androidx.compose.ui.input.pointer.PointerInputScope.detectSh
     val distance = total.getDistance()
     // Report the initial touch-down position (not the post-slop point) so region guards like the lyrics pill stay accurate even if the thumb rolled slightly
     onDragStart(down.position)
-    onDrag(started, if (distance > 0f) total * ((distance - slop) / distance) else Offset.Zero)
-    val finished = drag(started.id) {
-        onDrag(it, it.positionChange())
-        it.consume()
+    var ended = false
+    try {
+        onDrag(started, if (distance > 0f) total * ((distance - slop) / distance) else Offset.Zero)
+        val finished = drag(started.id) {
+            onDrag(it, it.positionChange())
+            it.consume()
+        }
+        ended = true
+        if (finished) onDragEnd() else onDragCancel()
+    } finally {
+        // cut off mid-drag (the sheet's input restarted), the mini player's song row was left held part-way and its cover stayed cropped
+        if (!ended) onDragCancel()
     }
-    if (finished) onDragEnd() else onDragCancel()
 }
 
 // its own function, so the sheet leaving collapsed or dismissed doesn't recompose the whole sheet
@@ -857,7 +934,12 @@ class BottomSheetState(
     /** Optional handler run before collapsing on Back (e.g. closing Lyrics or Queue first). */
     var backInterceptor: (() -> Boolean)? = null
 
-    val value by animatable.asState()
+    // the drag writes one position per input sample, the spring takes over only after lift
+    private var heldAt by mutableStateOf(0.dp)
+    var isHeld by mutableStateOf(false)
+        private set
+
+    val value: Dp get() = if (isHeld) heldAt else animatable.value
 
     val isDismissed by derivedStateOf {
         value == dismissedBound
@@ -874,12 +956,15 @@ class BottomSheetState(
     // open or on its way there, is expanded only holds once the open spring settles and drops on a window height change, so the player's menus and swipe down go by this instead
     val isExpandedOrExpanding by derivedStateOf { anchor() == expandedAnchor }
 
+    // dismissed or on its way there, so a song arriving mid-dismiss still brings the mini player back
+    val isDismissedOrDismissing by derivedStateOf { anchor() == dismissedAnchor }
+
     val progress by derivedStateOf {
         val span = expandedBound - collapsedBound
         if (span <= 0.dp) {
             if (isExpandedOrExpanding) 1f else 0f
         } else {
-            val raw = 1f - (expandedBound - animatable.value) / span
+            val raw = 1f - (expandedBound - value) / span
             if (raw.isFinite()) raw else 0f
         }
     }
@@ -946,16 +1031,9 @@ class BottomSheetState(
         }
     }
 
-    // where the held sheet is, ahead of the snaps that put it there, so quick moves add up exactly
-    private var heldAt: Dp = 0.dp
-
-    // a finger has the sheet: nothing may send it home under the finger (see the settle watchdog)
-    var isHeld by mutableStateOf(false)
-        private set
-
     // the finger takes the open sheet: whatever it was doing stops, and it follows from where it is
     fun hold() {
-        heldAt = animatable.value
+        heldAt = value
         isHeld = true
         coroutineScope.launch(start = CoroutineStart.UNDISPATCHED) { animatable.stop() }
     }
@@ -965,8 +1043,6 @@ class BottomSheetState(
         val low = minOf(collapsedBound, expandedBound)
         val high = maxOf(collapsedBound, expandedBound)
         heldAt = (heldAt - (deltaPx / density).dp).coerceIn(low, high)
-        val target = heldAt
-        coroutineScope.launch(start = CoroutineStart.UNDISPATCHED) { animatable.snapTo(target) }
     }
 
     // lets the sheet go at the finger's speed (px/s, down positive): a fast flick lands fast, a slow one eases in slowly, never past the end
@@ -975,16 +1051,24 @@ class BottomSheetState(
         onAnchorChanged(if (collapse) collapsedAnchor else expandedAnchor)
         // the sheet's value grows upward, the finger's speed is measured downward
         val velocity = -velocityPx / density
-        // a held sheet may still have a snap on its way, so it starts from where the finger left it
-        val from = if (isHeld) heldAt else animatable.value
-        isHeld = false
+        val from = value
         val distance = abs((target - from).value)
         val toward = if (target < from) -velocity else velocity
         // critically damped: at least as quick as the finger was going, so it never overshoots and never stalls
         val omega = maxOf(SettleOmega, if (distance > 0.5f && toward > 0f) toward / distance else 0f)
             .coerceAtMost(MaxSettleOmega)
-        val spec = spring<Dp>(dampingRatio = 1f, stiffness = omega * omega)
-        coroutineScope.launch { animatable.animateTo(target, spec, initialVelocity = velocity.dp) }
+        val spec = spring<Dp>(dampingRatio = 1f, stiffness = omega * omega, visibilityThreshold = 0.05.dp)
+        coroutineScope.launch(start = CoroutineStart.UNDISPATCHED) {
+            if (isHeld) {
+                // transfer the final position before readers switch back to the spring
+                try {
+                    animatable.snapTo(from)
+                } finally {
+                    isHeld = false
+                }
+            }
+            animatable.animateTo(target, spec, initialVelocity = velocity.dp)
+        }
     }
 
     fun performFling(velocity: Float, onDismiss: (() -> Unit)?) {
