@@ -69,7 +69,12 @@ fun SeamBlur(
     val bandBottom = maxHeight * 0.74f
 
     var scrimColor by remember(trackInfo.mediaId, trackInfo.thumbnailUrl) {
-        mutableStateOf(trackInfo.thumbnailUrl?.let { SeamScrimCache.get(it) } ?: Color.Black)
+        mutableStateOf(
+            trackInfo.thumbnailUrl?.let { url ->
+                SeamScrimCache.get(url)
+                    ?: com.mochyy.mochymusic.ui.theme.ArtworkPaletteRepository.cached(url)?.gradientColors(Color.Black)?.getOrNull(1)
+            } ?: Color.Black
+        )
     }
     LaunchedEffect(trackInfo.mediaId, trackInfo.thumbnailUrl) {
         val url = trackInfo.thumbnailUrl ?: return@LaunchedEffect
@@ -77,33 +82,12 @@ fun SeamBlur(
             scrimColor = it
             return@LaunchedEffect
         }
-        withContext(Dispatchers.IO) {
-            try {
-                val request = ImageRequest.Builder(context)
-                    .data(url)
-                    .size(100, 100)
-                    .allowHardware(false)
-                    .memoryCachePolicy(coil3.request.CachePolicy.DISABLED)
-                    .build()
-                val bitmap = context.imageLoader.execute(request).image?.toBitmap()
-                if (bitmap != null) {
-                    val palette = withContext(Dispatchers.Default) {
-                        Palette.from(bitmap)
-                            .maximumColorCount(8)
-                            .resizeBitmapArea(100 * 100)
-                            .generate()
-                    }
-                    val colors = PlayerColorExtractor.extractGradientColors(
-                        palette = palette,
-                        fallbackColor = android.graphics.Color.BLACK,
-                    )
-                    val picked = colors.getOrNull(1) ?: Color.Black
-                    SeamScrimCache.put(url, picked)
-                    scrimColor = picked
-                }
-            } catch (_: Exception) {
-            }
-        }
+        val picked = com.mochyy.mochymusic.ui.theme.ArtworkPaletteRepository
+            .load(context, url)
+            ?.gradientColors(Color.Black)
+            ?.getOrNull(1) ?: return@LaunchedEffect
+        SeamScrimCache.put(url, picked)
+        scrimColor = picked
     }
 
     // the band is invisible for the first half of every open and close and whenever a page is up, but its three layers were still drawn then blur passes and all, so only draw it while it can show, the colour above stays composed so it isn't extracted again each time the band comes back
@@ -143,20 +127,21 @@ fun SeamBlur(
                 .fillMaxHeight()
         )
 
+        val seamScrimBrush = remember(scrimColor) {
+            Brush.verticalGradient(
+                colorStops = Array(17) { i ->
+                    val t = i / 16f
+                    val tri = 1f - kotlin.math.abs(t * 2f - 1f)
+                    val eased = tri * tri * tri * (tri * (tri * 6f - 15f) + 10f)
+                    t to scrimColor.copy(alpha = 0.38f * eased)
+                }
+            )
+        }
         Box(
             modifier = Modifier
                 .fillMaxWidth()
                 .height(bandBottom - bandTop)
-                .background(
-                    Brush.verticalGradient(
-                        colorStops = Array(17) { i ->
-                            val t = i / 16f
-                            val tri = 1f - kotlin.math.abs(t * 2f - 1f)
-                            val eased = tri * tri * tri * (tri * (tri * 6f - 15f) + 10f)
-                            t to scrimColor.copy(alpha = 0.38f * eased)
-                        }
-                    )
-                )
+                .background(seamScrimBrush)
         )
     }
 }

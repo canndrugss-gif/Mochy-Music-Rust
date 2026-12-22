@@ -27,6 +27,8 @@ import coil3.toBitmap
 import com.mochyy.mochymusic.ui.theme.LookTheme
 import com.mochyy.mochymusic.ui.theme.PlayerColorExtractor
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
 
 // what a big card sits on until its covers are read, picked by a hash so each card keeps its own
@@ -71,10 +73,27 @@ fun Modifier.coverTintBackground(
     val top = animateColorAsState(tintStop(tint, fallback, darkening, 0), tween(800), label = "cardTintTop")
     val middle = animateColorAsState(tintStop(tint, fallback, darkening, 1), tween(800), label = "cardTintMiddle")
     val bottom = animateColorAsState(tintStop(tint, fallback, darkening, 2), tween(800), label = "cardTintBottom")
+    val cache = remember { CoverTintBrushCache() }
 
-    // read in draw only, so the tint fading in repaints the card instead of recomposing it every frame
+    // read in draw only and reuse the brush while settled so scrolling allocates nothing
     return drawBehind {
-        drawRect(Brush.verticalGradient(listOf(top.value, middle.value, bottom.value)))
+        drawRect(cache.get(top.value, middle.value, bottom.value))
+    }
+}
+
+private class CoverTintBrushCache {
+    private var c0 = Color.Unspecified
+    private var c1 = Color.Unspecified
+    private var c2 = Color.Unspecified
+    private var brush: Brush? = null
+
+    fun get(top: Color, mid: Color, bot: Color): Brush {
+        val prev = brush
+        if (prev != null && c0 == top && c1 == mid && c2 == bot) return prev
+        c0 = top
+        c1 = mid
+        c2 = bot
+        return Brush.verticalGradient(listOf(top, mid, bot)).also { brush = it }
     }
 }
 
@@ -83,27 +102,19 @@ private fun tintStop(tint: List<Color>, fallback: List<Color>, darkening: FloatA
         ?.let { Color(ColorUtils.blendARGB(it.toArgb(), android.graphics.Color.BLACK, darkening[index])) }
         ?: fallback[index]
 
-// up to two colours from each cover, read from a small software copy of it
+// sample all cover thumbnails in parallel via the shared palette repository
 private suspend fun readCoverTint(context: Context, thumbnails: List<String>): List<Color> = try {
-    val colors = mutableListOf<Color>()
-    for (thumbnail in thumbnails) {
-        val request = ImageRequest.Builder(context)
-            .data(thumbnail)
-            .size(100, 100)
-            .allowHardware(false)
-            .memoryCachePolicy(coil3.request.CachePolicy.DISABLED)
-            .build()
-        val bitmap = context.imageLoader.execute(request).image?.toBitmap() ?: continue
-        val palette = Palette.from(bitmap)
-            .maximumColorCount(4)
-            .resizeBitmapArea(100 * 100)
-            .generate()
-        colors += PlayerColorExtractor.extractGradientColors(
-            palette = palette,
-            fallbackColor = android.graphics.Color.DKGRAY,
-        ).take(2)
+    coroutineScope {
+        val bundles = thumbnails.map { url ->
+            async { com.mochyy.mochymusic.ui.theme.ArtworkPaletteRepository.load(context, url) }
+        }
+        val colors = mutableListOf<Color>()
+        for (deferred in bundles) {
+            val bundle = deferred.await() ?: continue
+            colors += bundle.gradientColors(Color.DarkGray).take(2)
+        }
+        colors.distinct().take(3)
     }
-    colors.distinct().take(3)
 } catch (e: Exception) {
     if (e is kotlinx.coroutines.CancellationException) throw e
     emptyList()
