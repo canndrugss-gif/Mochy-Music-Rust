@@ -66,16 +66,26 @@ interface DevicesEntryPoint {
     fun phonePairing(): PhonePairing
 }
 
-// the phone's link to its devices, its remote and its own pairing code, for sheets that live outside hilt's view models
+// lazily resolves link singletons so opening settings or player never starts the phone link accept thread until needed
 @Immutable
-class DevicesLink(val host: PhoneLinkHost, val remote: RemoteControl, val pairing: PhonePairing)
+class DevicesLink(
+    private val appContext: android.content.Context,
+    private val entry: DevicesEntryPoint,
+) {
+    val host: PhoneLinkHost get() = entry.phoneLinkHost()
+    val remote: RemoteControl get() = entry.remoteControl()
+    val pairing: PhonePairing get() = entry.phonePairing()
+
+    val isActive: Boolean get() = PhoneLinkHost.instantiated.value || PhoneLinkHost.hasPairedDevices(appContext)
+    val hostOrNull: PhoneLinkHost? get() = if (isActive) entry.phoneLinkHost() else null
+    val remoteOrNull: RemoteControl? get() = if (isActive) entry.remoteControl() else null
+}
 
 @Composable
 fun rememberDevicesLink(): DevicesLink {
     val context = LocalContext.current.applicationContext
-    return remember {
-        val entry = EntryPointAccessors.fromApplication(context, DevicesEntryPoint::class.java)
-        DevicesLink(entry.phoneLinkHost(), entry.remoteControl(), entry.phonePairing())
+    return remember(context) {
+        DevicesLink(context, EntryPointAccessors.fromApplication(context, DevicesEntryPoint::class.java))
     }
 }
 
