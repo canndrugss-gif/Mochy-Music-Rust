@@ -64,6 +64,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -891,7 +892,7 @@ private fun LocalItemShelfCard(
     val sub = when (item) {
         is LocalSongEntity -> item.artists.joinToString(", ") { it.name }
         is LocalAlbumEntity -> item.artists.joinToString(", ") { it.name }
-        is LocalPlaylistEntity -> "${item.songCount} songs"
+        is LocalPlaylistEntity -> pluralStringResource(R.plurals.n_song, item.songCount, item.songCount)
         is LocalArtistEntity -> ""
     }
     val req = rememberBoundedImageRequest(item.thumbnailUrl, 360)
@@ -1604,7 +1605,7 @@ internal fun PageSearchLiveBlock(block: PageBlock.SearchLive, page: PageContext)
                     localPlaylists.forEach { pl ->
                         SearchResultSongRow(
                             title = pl.playlist.name,
-                            subtitle = "${pl.songCount} songs",
+                            subtitle = pluralStringResource(R.plurals.n_song, pl.songCount, pl.songCount),
                             cover = pl.playlist.thumbnailUrl ?: pl.thumbnails.firstOrNull(),
                             onClick = { page.navController.navigate("local_playlist/${pl.id}") },
                             onMenu = { menuState.show { PlaylistMenu(playlist = pl, coroutineScope = scope, onDismiss = menuState::dismiss, navController = page.navController) } },
@@ -1923,6 +1924,8 @@ internal fun PageDetailHeaderBlock(block: PageBlock.DetailHeader, page: PageCont
             value = cached.takeUnless { it == NoMotionSentinel }
             return@produceState
         }
+        // let the opening cover morph settle before starting a canvas network lookup
+        kotlinx.coroutines.delay(380)
         val seed = subject.songs.firstOrNull()
         val artists = seed?.artists?.map { it.name }?.filter { it.isNotBlank() }
             ?: listOfNotNull(artistDisplay)
@@ -1944,10 +1947,11 @@ internal fun PageDetailHeaderBlock(block: PageBlock.DetailHeader, page: PageCont
 
     val useFullBleed = !motionUrl.isNullOrBlank() || forceFullBleed
     val totalSec = remember(subject.songs) { subject.songs.sumOf { it.duration.coerceAtLeast(0) } }
-    val metaLine = remember(subject, totalSec) {
+    val songsCountLabel = if (subject.songs.isNotEmpty()) pluralStringResource(R.plurals.n_song, subject.songs.size, subject.songs.size) else null
+    val metaLine = remember(subject, totalSec, songsCountLabel) {
         buildList {
             albumEntity?.album?.year?.let { add(it.toString()) }
-            if (subject.songs.isNotEmpty()) add("${subject.songs.size} songs")
+            songsCountLabel?.let { add(it) }
             if (totalSec > 0) add(makeTimeString(totalSec * 1000L))
         }.joinToString(" · ").ifBlank { subject.subtitle }
     }
@@ -2007,8 +2011,11 @@ internal fun PageDetailHeaderBlock(block: PageBlock.DetailHeader, page: PageCont
         } else {
             // a framed square cover, centred under the floating back and action buttons
             Spacer(Modifier.height(if (page.edgeToEdge) 104.dp else 8.dp))
-            BoxWithConstraints(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-                val side = (maxWidth * 0.70f).coerceIn(190.dp, 268.dp)
+            val winWidthDp = with(androidx.compose.ui.platform.LocalDensity.current) {
+                androidx.compose.ui.platform.LocalWindowInfo.current.containerSize.width.toDp()
+            }
+            val side = (winWidthDp * 0.70f).coerceIn(190.dp, 268.dp)
+            Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
                 val req = rememberBoundedImageRequest(subject.cover, 640)
                 AsyncImage(
                     model = req,
