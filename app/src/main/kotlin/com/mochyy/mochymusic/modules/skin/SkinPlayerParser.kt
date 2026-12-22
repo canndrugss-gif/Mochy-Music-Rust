@@ -435,7 +435,7 @@ internal object SkinPlayerParser {
                     "thick" -> ProgressStyle.Thick
                     "pill" -> ProgressStyle.Pill
                     "thin", "capsule", "interactive" -> ProgressStyle.Thin
-                    "waveform", "wave" -> ProgressStyle.Waveform
+                    "waveform", "wave" -> ProgressStyle.Line
                     else -> ProgressStyle.Line
                 },
                 color = skinColor(o.string("color")) ?: SkinColor.Ink,

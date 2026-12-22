@@ -21,6 +21,7 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -60,7 +61,6 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onGloballyPositioned
@@ -74,7 +74,6 @@ import com.mochyy.mochymusic.ui.player.share.ShareFlightSource
 import com.mochyy.mochymusic.ui.player.share.fullBoundsInWindow
 import com.mochyy.mochymusic.ui.player.share.ShareSong
 import androidx.compose.ui.layout.positionInRoot
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.res.painterResource
@@ -89,11 +88,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.offset
 import androidx.compose.ui.unit.sp
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
-import androidx.palette.graphics.Palette
-import coil3.imageLoader
-import coil3.request.ImageRequest
-import coil3.request.allowHardware
-import coil3.toBitmap
 import com.mochyy.mochymusic.LocalPlayerConnection
 import com.mochyy.mochymusic.R
 import com.mochyy.mochymusic.db.entities.LyricsEntity.Companion.LYRICS_NOT_FOUND
@@ -128,7 +122,6 @@ import com.mochyy.mochymusic.lyrics.LyricsEntry
 import com.mochyy.mochymusic.lyrics.LyricsTranslationHelper
 import com.mochyy.mochymusic.lyrics.LyricsUtils
 import com.mochyy.mochymusic.utils.rememberPreference
-import com.mochyy.mochymusic.ui.theme.PlayerColorExtractor
 import com.mochyy.mochymusic.viewmodels.LyricsScreenViewModel
 import kotlin.math.roundToInt
 import kotlinx.coroutines.Dispatchers
@@ -206,6 +199,8 @@ fun LyricsScreen(
 
     isSheetDragging: Boolean = false,
 
+    isSheetDraggingProvider: (() -> Boolean)? = null,
+
     isMorphing: Boolean = false,
 
     // how far the page has grown out of the bottom card, 1 when it isn't growing from it, drives the rows rising and the card's line flying
@@ -238,7 +233,8 @@ fun LyricsScreen(
     val density = LocalDensity.current
 
     val mediaMetadata by playerConnection.mediaMetadata.collectAsState()
-    val lyricsEntity by playerConnection.currentLyrics.collectAsState(initial = null)
+    // start on the cached line so the opening spring never has to replace a loading page
+    val lyricsEntity = playerConnection.currentLyrics.collectAsState().value?.takeIf { it.id == mediaMetadata?.id }
     // kept as state rather than read here, so 15 hz position ticks only recalculate the derived line indices
     val progress = playerConnection.progressState.collectAsState()
     val lyricsOffsetMs = playerConnection.lyricsOffsetMs.collectAsState()
@@ -248,43 +244,13 @@ fun LyricsScreen(
         PlaybackClock(playerConnection) { playerConnection.lyricsOffsetMs.value.toLong() }
     }
     val sheetDragging by rememberUpdatedState(isSheetDragging)
+    val sheetDraggingProvider by rememberUpdatedState(isSheetDraggingProvider)
+    val isDraggingNow = remember { { sheetDraggingProvider?.invoke() ?: sheetDragging } }
+    // hoisted once for the whole lyrics list so individual lyric rows don't each attach a preference collector
+    val (romanizeAsMain) = rememberPreference(com.mochyy.mochymusic.constants.LyricsRomanizeAsMainKey, defaultValue = false)
 
     LaunchedEffect(mediaMetadata?.id) {
         mediaMetadata?.let(viewModel::ensureLyricsLoaded)
-    }
-
-    val context = LocalContext.current
-    val fallbackColorInt = MaterialTheme.colorScheme.primary.toArgb()
-    var accentColor by remember { mutableStateOf<Color?>(null) }
-    LaunchedEffect(mediaMetadata?.thumbnailUrl) {
-        val thumbnailUrl = mediaMetadata?.thumbnailUrl
-        accentColor = null
-        if (thumbnailUrl == null) return@LaunchedEffect
-        withContext(Dispatchers.IO) {
-            try {
-                val request = ImageRequest.Builder(context)
-                    .data(thumbnailUrl)
-                    .size(100, 100)
-                    .allowHardware(false)
-                    .memoryCachePolicy(coil3.request.CachePolicy.DISABLED)
-                    .build()
-                val bitmap = context.imageLoader.execute(request).image?.toBitmap()
-                if (bitmap != null) {
-                    val palette = withContext(Dispatchers.Default) {
-                        Palette.from(bitmap)
-                            .maximumColorCount(8)
-                            .resizeBitmapArea(100 * 100)
-                            .generate()
-                    }
-                    val colors = PlayerColorExtractor.extractGradientColors(
-                        palette = palette,
-                        fallbackColor = fallbackColorInt,
-                    )
-                    accentColor = colors.firstOrNull()?.let { PlayerColorExtractor.darkenIfTooLight(it) }
-                }
-            } catch (_: Exception) {
-            }
-        }
     }
 
     // lyrics with no timing are shown as a static sheet, played as synced every line counted as already sung a few seconds in and the page sat blurred
@@ -349,8 +315,8 @@ fun LyricsScreen(
 
     // What the card is showing: the page's copy of it (a line, or the dots of a gap) is what the card grows into.
     val cardSlot by remember(lines) { derivedStateOf { tickerSlot(lines, progress.value.position + lyricsOffsetMs.value) } }
-    val cardLine by remember { derivedStateOf { if (cardSlot.kind == TickerSlot.LINE) cardSlot.index else -1 } }
-    val cardGap by remember { derivedStateOf { if (cardSlot.kind == TickerSlot.GAP) cardSlot.index else NoCardGap } }
+    val cardLine by remember(lines) { derivedStateOf { if (cardSlot.kind == TickerSlot.LINE) cardSlot.index else -1 } }
+    val cardGap by remember(lines) { derivedStateOf { if (cardSlot.kind == TickerSlot.GAP) cardSlot.index else NoCardGap } }
     // its row, read only inside layers so the card moving on doesn't recompose every row
     val cardLineRow by remember(rowOfLine) { derivedStateOf { rowOfLine.getOrNull(cardLine) ?: -1 } }
     if (morph != null) {
@@ -373,7 +339,7 @@ fun LyricsScreen(
     }
     val currentMorphing by rememberUpdatedState(isMorphing)
     val suppressEffectsProvider = remember {
-        { userScrollingState.value || sheetDragging || currentMorphing }
+        { userScrollingState.value || isDraggingNow() || currentMorphing }
     }
     // sharp from the first scroll until the page follows the song again: the blur used to snap back on every lift, and far lines went blank and flickered
     val holdSharpProvider = remember { { !followPlayback } }
@@ -461,7 +427,7 @@ fun LyricsScreen(
         try {
 
         // the sheet itself is on the move, so put the line straight where it rests, animating it stacked a long scroll on top of the sheet's own open
-        if (sheetDragging) {
+        if (isDraggingNow()) {
             listState.scrollToItem(targetRow, 0)
             return@collectLatest
         }
@@ -543,8 +509,6 @@ fun LyricsScreen(
     // drives the per line loading dots and lifts the readings out of the way, the translation button lives in the translation sheet
     val translationStatus by LyricsTranslationHelper.status.collectAsState()
     val isTranslating = translationStatus is LyricsTranslationHelper.TranslationStatus.Translating
-
-    val accent = accentColor ?: MaterialTheme.colorScheme.primary
 
     // holding a line opens the lyrics share with it picked, each line's place is kept so the share can lift the line from where it sits and fly it back
     var shareSession by remember { mutableStateOf<LyricsShareSession?>(null) }
@@ -647,6 +611,7 @@ fun LyricsScreen(
                     userScrollEnabled = true,
                     modifier = Modifier
                         .fillMaxSize()
+                        .clipToBounds()
                         .then(
                             if (blend != null) {
                                 // no buffer of its own here, it would cut the soft-lit lines off from the background; the rows fade themselves
@@ -657,8 +622,10 @@ fun LyricsScreen(
                                     .drawWithCache {
                                         val fade = Brush.verticalGradient(
                                             0f to Color.Transparent,
+                                            0.004f to Color.Transparent,
                                             TopFadeFraction to Color.Black,
                                             BottomFadeStart to Color.Black,
+                                            0.996f to Color.Transparent,
                                             1f to Color.Transparent,
                                         )
                                         onDrawWithContent {
@@ -745,7 +712,7 @@ fun LyricsScreen(
                                 val state = look.state
                                 val blurStage = if (!lineBlurAllowed) 0 else look.blurStage
 
-                                val shown = rememberShownLyric(entry)
+                                val shown = rememberShownLyric(entry, romanizeAsMain)
                                 val rowIndex = rowOfLine[index]
                                 val lineAlignment = alignmentFor(entry, useAgentAlignment, mirrored)
                                 // any alignment grows from the card: a centred or right-aligned line measures where its words start
@@ -804,7 +771,6 @@ fun LyricsScreen(
                                     suppressEffectsProvider = suppressEffectsProvider,
                                     holdSharpProvider = holdSharpProvider,
                                     positionProvider = positionProvider,
-                                    accentColor = accent,
                                     subLine = shown.subLine,
                                     ruby = shown.ruby,
                                     // readings sit under the line, with a translation on screen they move above it, keyed on translation requested so the layout settles once when you press the button
@@ -836,13 +802,15 @@ fun LyricsScreen(
                     // where the lyrics came from after the last line, unknown and no connection aren't sources so they get no credit
                     val provider = lyricsEntity?.provider
                     if (provider != null && provider != "Unknown" &&
-                        provider != com.mochyy.mochymusic.lyrics.LyricsHelper.NoConnectionProvider
+                        provider != com.mochyy.mochymusic.lyrics.LyricsHelper.NoConnectionProvider &&
+                        provider != com.mochyy.mochymusic.lyrics.LyricsHelper.NotReadyProvider
                     ) {
                         item(key = "source", contentType = "source") {
                             LyricsSourceFooter(
                                 provider = provider,
                                 onSwitchSource = onSwitchSource,
                                 rawLyrics = lyricsEntity?.lyrics,
+                                lines = lines,
                                 modifier = Modifier
                                     .graphicsLayer {
                                         translationY = stagger.lagOf(rows.size)
@@ -896,11 +864,15 @@ internal fun activeInterludeOf(rows: List<LyricRow>, positionMs: Long): Int =
     }?.let { (it as LyricRow.Interlude).afterIndex } ?: NoInterlude
 
 // left and right only mean something when the song really has more than one voice; untagged lines count as the lead, background ones don't count
-internal fun usesAgentAlignment(lines: List<LyricsEntry>): Boolean =
-    lines.filter { !it.isBackground }
-        .map { it.agent ?: "v1" }
-        .distinct()
-        .size > 1
+internal fun usesAgentAlignment(lines: List<LyricsEntry>): Boolean {
+    var first: String? = null
+    for (line in lines) {
+        if (line.isBackground) continue
+        val agent = line.agent ?: "v1"
+        if (first == null) first = agent else if (first != agent) return true
+    }
+    return false
+}
 
 // how a line looks right now: its state, and how blurred it is by its distance from the sung line
 internal data class LineLook(val state: LyricsLineState, val blurStage: Int)
