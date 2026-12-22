@@ -33,6 +33,9 @@ import com.mochyy.mochymusic.module.catalog.CatalogItem
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.SharingStarted
@@ -45,7 +48,6 @@ import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
-import java.time.Duration
 import java.text.Collator
 import java.time.LocalDateTime
 import java.util.Locale
@@ -69,6 +71,7 @@ constructor(
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
     val artists = database.artists(ArtistSortType.CREATE_DATE, true)
+        .withArtistRefresh(::refreshArtistImages)
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
     // saved albums first, newest on top, then the ones your added songs come from, liked ones too when the old way is on
@@ -84,6 +87,7 @@ constructor(
                 (saved.sortedByDescending { it.album.bookmarkedAt } + library).distinctBy { it.id }
             }
         }
+        .flowOn(Dispatchers.Default)
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
     val playlists = database.playlists(PlaylistSortType.CREATE_DATE, true)
@@ -136,6 +140,7 @@ constructor(
     // the user's own audio files, newest first, minus the folders switched off on the music folders page; downloads live on the offline tab
     val local = LibraryShelf(
         source = database.localFilesShown(context, SongSortType.CREATE_DATE, true),
+        refreshArtists = ::refreshArtistImages,
         libraryPlaylists = playlists,
         database = database,
         scope = viewModelScope,
@@ -170,21 +175,15 @@ constructor(
         LibraryShelfKind.Downloaded -> downloaded
     }
 
+    // tracks which artists we already checked this session so database updates never loop artist lookups
+    private val attemptedArtistIds = java.util.Collections.newSetFromMap(java.util.concurrent.ConcurrentHashMap<String, Boolean>())
+
     init {
-        // imports made before library songs had their own place left them in a playlist or out of the library entirely, so put them where they belong, once since it finds nothing to do after
+        // stagger one-time library repair sweeps behind first paint so cold start stays light
         viewModelScope.launch(Dispatchers.IO) {
+            kotlinx.coroutines.delay(1_500L)
             runCatching { importService.repairEarlierImports() }
                 .onFailure { timber.log.Timber.w(it, "Repairing earlier imports failed") }
-        }
-
-        // a song's album is only stored once opened, so this makes sure every library song's album has a row to show
-        viewModelScope.launch(Dispatchers.IO) {
-            database.librarySongCount().distinctUntilChanged().collect { database.addMissingLibraryAlbums() }
-        }
-
-        // files imported before local albums existed get theirs here, after that it finds nothing to do
-        viewModelScope.launch(Dispatchers.IO) {
-            // songs titled by their link ("1234") get their real name first, and once after an update the covers and lyrics beside them
             runCatching { LocalSongRepair.repairOnOpen(context, database) }
                 .onSuccess { fixed ->
                     if (fixed > 0) TopToaster.show(context.resources.getQuantityString(R.plurals.lib_local_repaired, fixed, fixed), iconRes = R.drawable.library_music)
@@ -197,22 +196,20 @@ constructor(
             runCatching { fillLocalFolders(context, database) }
                 .onFailure { timber.log.Timber.w(it, "Finding local folders failed") }
         }
-
-        // local artists are included, a downloaded song that never went into the library has artists the library's lsit doesn't know about and the local tab shows them too
         viewModelScope.launch(Dispatchers.IO) {
-            combine(artists, local.artists) { library, local -> (library + local).distinctBy { it.id } }
-                .collect { refreshArtistImages(it) }
+            kotlinx.coroutines.delay(800L)
+            database.librarySongCount().distinctUntilChanged().collect { database.addMissingLibraryAlbums() }
         }
     }
 
-    // artist rows have no picture until something fetches one since nothing resolves the thumbnail as a side effect of reading the table, so refresh anything missing a picture or over ten days old because artists change thier images
     private suspend fun refreshArtistImages(list: List<Artist>) {
-        list.map { it.artist }
-            .filter {
-                it.thumbnailUrl == null ||
-                    Duration.between(it.lastUpdateTime, LocalDateTime.now()) > Duration.ofDays(10)
-            }
-            .forEach { artist ->
+        val staleBefore = LocalDateTime.now().minusDays(10)
+        for (item in list) {
+            currentCoroutineContext().ensureActive()
+            val artist = item.artist
+            if (artist.thumbnailUrl != null && !artist.lastUpdateTime.isBefore(staleBefore)) continue
+            if (!attemptedArtistIds.add(artist.id)) continue
+            try {
                 val preferred = ArtistImageResolver.resolveThumbnail(artist)
                 CatalogBackend.artist(artist.id)
                     .onSuccess { page ->
@@ -231,10 +228,12 @@ constructor(
                             }
                         }
                     }
+            } finally {
+                if (!currentCoroutineContext().isActive) attemptedArtistIds.remove(artist.id)
             }
+        }
     }
 
-    /** Deletes these songs from the cache; they stream again the next time they play. */
     fun removeFromCache(songIds: Collection<String>) = cachedSongs.remove(songIds)
 
     fun clearCache() = cachedSongs.clear()

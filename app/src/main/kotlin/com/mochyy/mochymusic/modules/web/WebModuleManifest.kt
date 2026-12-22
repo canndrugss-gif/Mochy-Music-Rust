@@ -28,6 +28,10 @@ internal data class WebModuleManifest(
     val banner: String? = null,
     // plain names ("search", "stream", "lyrics", "metadata"), some services write objects with a name instead
     val resources: List<JsonElement> = emptyList(),
+    val domains: List<String> = emptyList(),
+    val allowDownloads: Boolean = true,
+    val checkValidLossless: Boolean = false,
+    val support: Support? = null,
     val look: Map<String, JsonPrimitive> = emptyMap(),
     // the module's own settings: people change them on its page, a service gets each one with every call, and an option can carry a look
     val settings: List<Setting> = emptyList(),
@@ -82,6 +86,15 @@ internal data class WebModuleManifest(
             }
             return raw.map { it.trim() }.filter { it.isNotEmpty() && it.length <= 24 }.distinct().take(3)
         }
+
+    @Serializable
+    data class Support(
+        val url: String,
+        val icon: String? = null,
+        val message: String? = null,
+        val label: String? = null,
+        val afterStreams: List<Int> = emptyList(),
+    )
 
     @Serializable
     data class Setting(
@@ -222,7 +235,7 @@ internal data class WebModuleManifest(
             val uri = runCatching { URI(text) }.getOrNull() ?: return null
             if (uri.scheme !in setOf("https", "http") || uri.host.isNullOrBlank()) return null
             val path = uri.path.orEmpty().replace(Regex("/[^/]*\\.json$"), "").trimEnd('/')
-            return URI(uri.scheme, uri.userInfo, uri.host, uri.port, path, uri.query, null).toString().trimEnd('/')
+            return URI(uri.scheme, uri.userInfo, uri.host, uri.port, path, null, null).toString().trimEnd('/')
         }
 
         // localhost, 127.0.0.1 or a private ipv4 address (10.x, 172.16-31.x, 192.168.x, tailscale's 100.64-127.x) at the start of a bare link
