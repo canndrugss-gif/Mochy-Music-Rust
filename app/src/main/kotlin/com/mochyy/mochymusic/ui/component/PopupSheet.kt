@@ -329,10 +329,9 @@ fun PopupSheetHost(
                     scaleY = scale
                     shape = PopupBackdropShapes[(p * PopupBackdropMaxStep + 0.5f).toInt()]
                     clip = p > 0f
-                    // while the sheet moves the app behind is drawn once into a layer and the zoom moves that, zoomed live it drew the whole app again every frame, and not over the open player whose backdrop animates anyway
+                    // only check player progress while a popup sheet is actually moving
                     val moving = p > 0f && p < 1f
-                    val overPlayer = (playerSheet?.progress ?: 0f) > 0.001f
-                    compositingStrategy = if (moving && !overPlayer) {
+                    compositingStrategy = if (moving && (playerSheet?.progress ?: 0f) <= 0.001f) {
                         androidx.compose.ui.graphics.CompositingStrategy.Offscreen
                     } else {
                         androidx.compose.ui.graphics.CompositingStrategy.Auto
@@ -491,7 +490,9 @@ private fun BoxWithConstraintsScope.PopupSheetFrame(
     hostOrigin: Offset,
 ) {
     val scope = rememberCoroutineScope()
+    val haptics = LocalMochyHaptics.current
     val motion = remember(frame) { FrameMotion(frame, scope) }
+    val closeHapticPlayed = remember(frame) { booleanArrayOf(false) }
 
     // the front frame is the topmost one that isn't leaving, everything else is inert with no drag, back or taps through
     val isFront = state.frames.lastOrNull { !it.closing } === frame
@@ -508,7 +509,13 @@ private fun BoxWithConstraintsScope.PopupSheetFrame(
 
     fun travelPx(): Float = currentMetrics.travel(frame.heightPx).coerceAtLeast(1f)
 
-    fun close(velocity: Float = 0f) = motion.exit(velocity) { state.remove(frame) }
+    fun close(velocity: Float = 0f) {
+        if (!closeHapticPlayed[0]) {
+            closeHapticPlayed[0] = true
+            haptics.play(HapticCue.SHEET_CLOSE)
+        }
+        motion.exit(velocity) { state.remove(frame) }
+    }
 
     // true while a finger pulls the sheet down, so its bar folds into an arrow; letting go settles it flat again
     var pulling by remember(frame) { mutableStateOf(false) }
@@ -558,7 +565,10 @@ private fun BoxWithConstraintsScope.PopupSheetFrame(
         withFrameNanos { }
         // the remote goes to the sheet's first button, unless the content already picked one
         if (currentRemote && !frame.closing && !holdsFocus) runCatching { sheetFocus.requestFocus() }
-        if (!frame.closing) motion.animateTo(0f)
+        if (!frame.closing) {
+            haptics.play(HapticCue.SHEET_OPEN)
+            motion.animateTo(0f)
+        }
     }
 
     // dismiss() (a Done button, the backdrop, a peek tap) only flags the frame; this plays the exit.

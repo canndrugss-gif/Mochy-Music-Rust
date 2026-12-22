@@ -684,6 +684,7 @@ fn deck_worker(
     let mut pcm: Vec<f32> = Vec::new();
     let mut resampled: Vec<f32> = Vec::new();
     let mut src_frames_consumed: u64 = 0;
+    let mut ended = false;
 
     'outer: loop {
         // while not playing: block on the channel (thread sleeps, zero CPU)
@@ -711,6 +712,8 @@ fn deck_worker(
                 decoder = None;
                 resampler = None;
                 src_frames_consumed = 0;
+                resampled.clear();
+                ended = false;
                 producer = Some(new_producer);
 
                 match open_source(&fetcher, &source) {
@@ -770,6 +773,8 @@ fn deck_worker(
                 decoder = None;
                 resampler = None;
                 src_frames_consumed = 0;
+                resampled.clear();
+                ended = false;
                 shared.state.store(STATE_IDLE, Ordering::Release);
                 shared.position_ms.store(0, Ordering::Relaxed);
             }
@@ -780,6 +785,8 @@ fn deck_worker(
                             r.reset();
                         }
                         producer = Some(mixer.fresh_producer(is_b));
+                        resampled.clear();
+                        ended = false;
                         let src_rate =
                             decoder.as_ref().map(|d| d.spec.sample_rate as u64).unwrap_or(1);
                         src_frames_consumed = actual as u64 * 1000 / src_rate.max(1);
@@ -823,6 +830,7 @@ fn deck_worker(
                                 output_rate,
                                 &mut pcm,
                                 &mut resampled,
+                                &mut ended,
                             );
                         }
                         DeckCommand::Pause => {
@@ -832,6 +840,8 @@ fn deck_worker(
                             decoder = None;
                             resampler = None;
                             src_frames_consumed = 0;
+                            resampled.clear();
+                            ended = false;
                             shared.state.store(STATE_IDLE, Ordering::Release);
                         }
                         DeckCommand::Play => {}
@@ -842,6 +852,8 @@ fn deck_worker(
                                         r.reset();
                                     }
                                     producer = Some(mixer.fresh_producer(is_b));
+                                    resampled.clear();
+                                    ended = false;
                                     let src_rate = decoder
                                         .as_ref()
                                         .map(|d| d.spec.sample_rate as u64)
@@ -879,6 +891,26 @@ fn deck_worker(
                 break;
             };
 
+            // Leftover from the previous packet goes in first. Decoding
+            // more while samples are still waiting would either discard
+            // them (sped-up, crackling audio) or grow the backlog.
+            if !resampled.is_empty() {
+                let pushed = push_some(prod, &resampled);
+                resampled.drain(..pushed);
+                if !resampled.is_empty() {
+                    thread::park_timeout(Duration::from_millis(10));
+                    continue;
+                }
+            }
+
+            if ended {
+                shared.state.store(STATE_ENDED, Ordering::Release);
+                with_callback(&callback, |cb| {
+                    cb.on_track_ended(if is_b { Deck::B } else { Deck::A })
+                });
+                break;
+            }
+
             // wait for ring space (battery friendly: park, never spin;
             // the timeout only bounds command latency, the ring drains
             // far faster than this while playing)
@@ -898,15 +930,12 @@ fn deck_worker(
             };
 
             if frames == 0 {
-                // end of source: flush the resampler tail, then end
+                // end of source: flush the resampler tail into the
+                // leftover buffer; the loop head pushes it all into the
+                // ring before reporting the track ended
                 let _ = res.flush(&mut resampled);
-                push_all(prod, &resampled);
-                resampled.clear();
-                shared.state.store(STATE_ENDED, Ordering::Release);
-                with_callback(&callback, |cb| {
-                    cb.on_track_ended(if is_b { Deck::B } else { Deck::A })
-                });
-                break;
+                ended = true;
+                continue;
             }
 
             let src_rate = dec.spec.sample_rate as u64;
@@ -917,8 +946,8 @@ fn deck_worker(
 
             res.push(&pcm);
             let _ = res.pull(&mut resampled);
-            push_all(prod, &resampled);
-            resampled.clear();
+            let pushed = push_some(prod, &resampled);
+            resampled.drain(..pushed);
         }
     }
 }
@@ -938,6 +967,7 @@ fn handle_open_during_playback(
     output_rate: u32,
     pcm: &mut Vec<f32>,
     resampled: &mut Vec<f32>,
+    ended: &mut bool,
 ) {
     let DeckCommand::Open {
         source,
@@ -951,6 +981,8 @@ fn handle_open_during_playback(
     *decoder = None;
     *resampler = None;
     *src_frames_consumed = 0;
+    resampled.clear();
+    *ended = false;
     *producer = Some(new_producer);
 
     match open_source(fetcher, &source) {
@@ -989,13 +1021,20 @@ fn handle_open_during_playback(
     }
 }
 
-fn push_all(prod: &mut ringbuf::HeapProd<f32>, data: &[f32]) {
+/// Push as many samples as the ring currently has room for and return how
+/// many went in. The caller keeps the remainder and retries once the output
+/// has drained some room: samples must never be discarded here, or audio
+/// time silently disappears (sped-up, crackling playback).
+fn push_some(prod: &mut ringbuf::HeapProd<f32>, data: &[f32]) -> usize {
     use ringbuf::traits::Producer;
+    let mut pushed = 0;
     for sample in data {
         if prod.try_push(*sample).is_err() {
-            break; // ring full: the pump resumes when space frees up
+            break; // ring full: caller retains the rest
         }
+        pushed += 1;
     }
+    pushed
 }
 
 /// Fill the deck ring with a head start (~60% of the buffer) so the first
@@ -1022,8 +1061,11 @@ fn prebuffer(
         resampler.push(pcm);
         let _ = resampler.pull(resampled);
         budget = budget.saturating_sub(resampled.len());
-        push_all(producer, resampled);
-        resampled.clear();
+        let pushed = push_some(producer, resampled);
+        resampled.drain(..pushed);
+        if !resampled.is_empty() {
+            break; // ring full; the pump drains the leftover first
+        }
     }
 }
 

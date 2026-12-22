@@ -1,7 +1,9 @@
 package com.mochyy.mochymusic.crossmix
 
+import android.content.Context
 import com.mochyy.mochymusic.constants.CrossmixLength
 import com.mochyy.mochymusic.lyrics.LyricsUtils
+import com.mochyy.mochymusic.mixit.MixItPlanner
 import com.mochyy.mochymusic.mixit.MixItSpec
 import kotlin.math.abs
 import kotlin.math.ln
@@ -47,7 +49,9 @@ data class CrossmixPlan(
     val effectiveTailBeats: Int get() = mixIt?.tailBeats ?: style.tailBeats
 
     /** display name for logs and status */
-    val displayLabel: String get() = mixIt?.label ?: style.label
+    fun displayLabel(context: Context): String = mixIt?.let {
+        MixItPlanner.transitionName(context, it.presetName, it.outEffect, it.inEffect, it.bassSwap)
+    } ?: style.label
 
     /** incoming media time heard at a transition beat */
     fun inMediaAt(beat: Float): Double = inCueMs + (beat - effectiveSwapBeat) * inMediaPerBeat
@@ -120,7 +124,11 @@ object CrossmixPlanner {
         val windowStart = (outgoing.durationMs - MaxLeadMs).coerceAtLeast(0L)
 
         // nothing to plan around: a plain fade, or with always mix on, a real blend counted in seconds
-        fun noPlan() = if (settings.alwaysMix) forcedBlend(outgoing, incoming, naturalEnd, out) else smoothFade(outgoing, incoming, naturalEnd)
+        fun noPlan(): CrossmixPlan {
+            val cap = min(naturalEnd.coerceAtLeast(1L).toDouble(), MaxUnmatchedOverlapMs * settings.length.scale)
+            return if (settings.alwaysMix) forcedBlend(outgoing, incoming, naturalEnd, out, cap)
+            else smoothFade(outgoing, incoming, naturalEnd, cap.toLong())
+        }
         if (out == null || !out.isBeatReliable) return noPlan()
         val outGrid = out.localGrid((naturalEnd - 12_000L).coerceAtLeast(0L)) ?: return noPlan()
 
@@ -175,6 +183,8 @@ object CrossmixPlanner {
                     val landing = pickLanding(style, out, inc, exit.swapMs, swap, period, tempo, locked, outVoice, inVoice, latestLanding) ?: continue
                     val match = if (locked) beatMatch(inc!!, landing.timeMs, tempo!!, period, maxSpeedUp) else null
                     if (style.needsBeatMatch && match == null) continue
+                    // The local beats can drift or fail to lock even when the global grids matched.
+                    if (!style.entersAtEnd && !overlapFits(length, length * period, match != null, calmMatch, settings)) continue
                     val inBeat = match?.inBeatMs ?: period
                     // heard from the start of a blend, or from the hand-over for a drop; up to a bar of silent run-up before that, so the beat is locked before anyone hears it
                     val heardFrom = if (style.entersAtEnd) length.toFloat() else 0f
@@ -567,9 +577,9 @@ object CrossmixPlanner {
         outgoing: CrossmixTrackInput,
         incoming: CrossmixTrackInput,
         naturalEnd: Long,
+        fadeMs: Long,
     ): CrossmixPlan {
         val lines = parseLines(outgoing.lyrics)
-        val fadeMs = 9_000L
         val latestStart = (naturalEnd - fadeMs).coerceAtLeast(0L)
         val earliestStart = (outgoing.durationMs - MaxLeadMs).coerceAtLeast(0L)
         val afterLyrics = lines.lastOrNull { it.end in earliestStart..latestStart }?.end
@@ -601,12 +611,13 @@ object CrossmixPlanner {
         incoming: CrossmixTrackInput,
         naturalEnd: Long,
         out: TrackAnalysis?,
+        capMs: Double,
     ): CrossmixPlan {
         val style = CrossmixStyle.FilterSweep
         val beats = 16
-        // the song's own count when it has one, even a shaky one, so the sweep moves with it; else 10 s over the 16
-        val beatMs = out?.bpm?.takeIf { it in 70f..180f }?.let { 60_000.0 / it } ?: (ForcedBlendMs / beats)
-        val lengthMs = (beatMs * beats).toLong()
+        val detected = out?.bpm?.takeIf { it in 70f..180f }?.let { 60_000.0 / it }
+        val beatMs = min(detected ?: (capMs / beats), capMs / beats)
+        val lengthMs = kotlin.math.ceil(beatMs * beats).toLong()
         val lines = parseLines(outgoing.lyrics)
         val latestStart = (naturalEnd - lengthMs).coerceAtLeast(0L)
         val earliestStart = (outgoing.durationMs - MaxLeadMs).coerceAtLeast(0L)
@@ -629,8 +640,6 @@ object CrossmixPlanner {
             inStartBeat = 0f,
         )
     }
-
-    private const val ForcedBlendMs = 10_000.0
 
     /** where the song really ends: before any trailing silence */
     private fun naturalEnd(track: CrossmixTrackInput): Long {
