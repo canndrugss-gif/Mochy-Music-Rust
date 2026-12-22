@@ -118,28 +118,31 @@ fn load_aaudio_api() -> Result<&'static AAudioApi, EngineError> {
         }
         macro_rules! sym {
             ($name:expr) => {
-                dlsym(lib, $name)
-                    .ok_or_else(|| EngineError::output("missing AAudio symbol"))?
+                dlsym(lib, $name).ok_or_else(|| {
+                    let err = libc::dlerror();
+                    let msg = if err.is_null() { "no dlerror".to_string() } else { std::ffi::CStr::from_ptr(err).to_string_lossy().into_owned() };
+                    EngineError::output(format!("missing {}: {}", String::from_utf8_lossy($name), msg))
+                })?
             };
         }
         let api: &'static AAudioApi = Box::leak(Box::new(AAudioApi {
             _lib: lib,
-            builder_new: sym!(b"AAudioStreamBuilder_new\0"),
-            builder_set_sample_rate: sym!(b"AAudioStreamBuilder_setSampleRate\0"),
-            builder_set_channel_count: sym!(b"AAudioStreamBuilder_setChannelCount\0"),
-            builder_set_format: sym!(b"AAudioStreamBuilder_setFormat\0"),
-            builder_set_sharing_mode: sym!(b"AAudioStreamBuilder_setSharingMode\0"),
-            builder_set_performance_mode: sym!(b"AAudioStreamBuilder_setPerformanceMode\0"),
-            builder_set_data_callback: sym!(b"AAudioStreamBuilder_setDataCallback\0"),
-            builder_set_error_callback: sym!(b"AAudioStreamBuilder_setErrorCallback\0"),
-            builder_open: sym!(b"AAudioStreamBuilder_openStream\0"),
-            builder_delete: sym!(b"AAudioStreamBuilder_delete\0"),
-            stream_request_start: sym!(b"AAudioStream_requestStart\0"),
-            stream_request_stop: sym!(b"AAudioStream_requestStop\0"),
-            stream_close: sym!(b"AAudioStream_close\0"),
-            stream_get_frames_per_burst: sym!(b"AAudioStream_getFramesPerBurst\0"),
-            stream_set_buffer_size: sym!(b"AAudioStream_setBufferSizeInFrames\0"),
-            stream_get_xrun_count: sym!(b"AAudioStream_getXRunCount\0"),
+            builder_new: sym!(b"AAudio_createStreamBuilder"),
+            builder_set_sample_rate: sym!(b"AAudioStreamBuilder_setSampleRate"),
+            builder_set_channel_count: sym!(b"AAudioStreamBuilder_setChannelCount"),
+            builder_set_format: sym!(b"AAudioStreamBuilder_setFormat"),
+            builder_set_sharing_mode: sym!(b"AAudioStreamBuilder_setSharingMode"),
+            builder_set_performance_mode: sym!(b"AAudioStreamBuilder_setPerformanceMode"),
+            builder_set_data_callback: sym!(b"AAudioStreamBuilder_setDataCallback"),
+            builder_set_error_callback: sym!(b"AAudioStreamBuilder_setErrorCallback"),
+            builder_open: sym!(b"AAudioStreamBuilder_openStream"),
+            builder_delete: sym!(b"AAudioStreamBuilder_delete"),
+            stream_request_start: sym!(b"AAudioStream_requestStart"),
+            stream_request_stop: sym!(b"AAudioStream_requestStop"),
+            stream_close: sym!(b"AAudioStream_close"),
+            stream_get_frames_per_burst: sym!(b"AAudioStream_getFramesPerBurst"),
+            stream_set_buffer_size: sym!(b"AAudioStream_setBufferSizeInFrames"),
+            stream_get_xrun_count: sym!(b"AAudioStream_getXRunCount"),
         }));
         let _ = AAUDIO_API.set(api);
         Ok(api)
@@ -215,7 +218,7 @@ impl AAudioOutput {
             let mut builder: AAudioStreamBuilderRef = std::ptr::null_mut();
             if (api.builder_new)(&mut builder) != AAUDIO_OK || builder.is_null() {
                 drop(Box::from_raw(ctx));
-                return Err(EngineError::output("AAudioStreamBuilder_new failed"));
+                return Err(EngineError::output("AAudio_createStreamBuilder failed"));
             }
 
             (api.builder_set_sample_rate)(builder, sample_rate as c_int);

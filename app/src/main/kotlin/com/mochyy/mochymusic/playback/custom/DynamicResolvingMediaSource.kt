@@ -56,7 +56,7 @@ class DynamicResolvingMediaSource(
     // the resolved stream's source is built and prepared on the playback thread this source was prepared on as media3 requires, it used to be done on main which mostly got away with it but a drm session manager binds itself to the thread it's set up on and one bound to main never decrypted anything
     @Volatile private var playbackHandler: Handler? = null
     /** bumped on every prepare and release, so a resolution that finishes late is dropped */
-    private var generation = 0
+    @Volatile private var generation = 0
 
     override fun prepareSourceInternal(mediaTransferListener: androidx.media3.datasource.TransferListener?) {
         super.prepareSourceInternal(mediaTransferListener)
@@ -72,25 +72,14 @@ class DynamicResolvingMediaSource(
             val mediaId = originalMediaItem.mediaId
             val result = try {
                 fetcherAction(mediaId)
-            } catch (e: androidx.media3.common.PlaybackException) {
-
-                fetchError = java.io.IOException(e)
-                null
             } catch (e: Exception) {
-                Timber.e(e, "Failed to fetch stream for mediaId: $mediaId")
-                fetchError = if (e is java.io.IOException) e else java.io.IOException(e)
-                null
+                reportFailure(gen, e)
+                return@launch
             }
-
-            // a failed lookup plays from nowhere: announcing YouTube for it would be wrong
-            if (fetchError == null) onSourceResolved(mediaId, result?.source ?: "YouTube Music")
-
+            if (gen != generation) return@launch
+            onSourceResolved(mediaId, result?.source ?: "YouTube Music")
             if (result == null) {
-                if (fetchError == null) {
-
-                    prepareChild(gen, mediaSourceFactoryProvider(null), originalMediaItem)
-                }
-
+                prepareChild(gen, mediaSourceFactoryProvider(null), originalMediaItem)
                 return@launch
             }
 
@@ -98,9 +87,15 @@ class DynamicResolvingMediaSource(
             try {
                 prepareResolved(gen, result)
             } catch (e: Exception) {
-                Timber.e(e, "Couldn't set up the stream for mediaId: $mediaId")
-                fetchError = if (e is java.io.IOException) e else java.io.IOException(e)
+                reportFailure(gen, e)
             }
+        }
+    }
+
+    // Serialize error publication with release/prepare, just like child installation.
+    private fun reportFailure(gen: Int, error: Exception) {
+        playbackHandler?.post {
+            if (gen == generation) fetchError = error as? IOException ?: IOException(error)
         }
     }
 
@@ -114,6 +109,19 @@ class DynamicResolvingMediaSource(
         }
         if (result.isHls || cleanUrl.endsWith(".m3u8", ignoreCase = true)) {
             builder.setMimeType(MimeTypes.APPLICATION_M3U8)
+        }
+
+        // upstream guarded sources keep their own factory; the Rust silence source only
+        // applies to plain streams the engine already downloads itself
+        result.guardedSource?.let { source ->
+            val factory = androidx.media3.exoplayer.source.DefaultMediaSourceFactory(source, androidx.media3.extractor.DefaultExtractorsFactory())
+            result.widevineLicense?.let { license ->
+                val manager = WidevineDrm.sessionManager(license)
+                factory.setDrmSessionManagerProvider { manager }
+                builder.setDrmConfiguration(MediaItem.DrmConfiguration.Builder(C.WIDEVINE_UUID).setMultiSession(true).build())
+            }
+            prepareChild(gen, factory, builder.build())
+            return
         }
 
         val silenceUs = if (result.isDash || result.isHls || result.widevineLicense != null ||
