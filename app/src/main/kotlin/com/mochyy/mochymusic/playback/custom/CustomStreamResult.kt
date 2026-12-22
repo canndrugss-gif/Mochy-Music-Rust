@@ -14,4 +14,5 @@ data class CustomStreamResult(
     val cacheKey: String? = null,
     /** request headers the stream needs (youtube googlevideo urls) */
     val headers: Map<String, String> = emptyMap(),
+    val guardedSource: androidx.media3.datasource.DataSource.Factory? = null,
 )

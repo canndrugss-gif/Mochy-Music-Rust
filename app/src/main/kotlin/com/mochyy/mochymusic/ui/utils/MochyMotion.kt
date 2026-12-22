@@ -5,6 +5,8 @@ import androidx.compose.animation.core.SpringSpec
 import androidx.compose.animation.core.spring
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.dp
 
 internal object MochyMotion {
     /** Crisp, critically-damped iOS-style spring for sheets & overlays (no sluggish tail, preserves velocity). */
@@ -14,10 +16,17 @@ internal object MochyMotion {
         visibilityThreshold = 0.0005f,
     )
 
-    /** Player sheet expand/collapse spring in Dp (snappy, fluid, never mushy). */
+    // the sheet's spring again, for a sheet growing or shrinking to fit new content
+    val SheetSize: SpringSpec<IntSize> = spring(
+        dampingRatio = 0.92f,
+        stiffness = 340f,
+    )
+
+    // player sheet expand and collapse spring with critically smooth landing and sub-pixel threshold so closing never snaps at the end
     val PlayerSheetDp: SpringSpec<Dp> = spring(
-        dampingRatio = 0.94f,
+        dampingRatio = 0.98f,
         stiffness = 240f,
+        visibilityThreshold = 0.05.dp,
     )
 
     /** Navigation screen slide physics (iOS push/pop cadence, pairs with NavFade). */
