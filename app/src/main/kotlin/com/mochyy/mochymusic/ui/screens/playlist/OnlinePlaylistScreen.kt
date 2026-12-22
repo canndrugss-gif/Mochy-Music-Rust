@@ -2,6 +2,7 @@
 
 package com.mochyy.mochymusic.ui.screens.playlist
 
+import com.mochyy.mochymusic.models.toMediaMetadata
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.combinedClickable
@@ -30,6 +31,9 @@ import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBarScrollBehavior
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.produceState
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -79,6 +83,8 @@ import com.mochyy.mochymusic.ui.component.detail.FeaturedArtistsRow
 import com.mochyy.mochymusic.ui.component.detail.PlaylistDetailScaffold
 import com.mochyy.mochymusic.ui.component.detail.PlaylistEndOfLine
 import com.mochyy.mochymusic.ui.component.detail.PlaylistHeader
+import com.mochyy.mochymusic.ui.component.detail.PlaylistSortControl
+import com.mochyy.mochymusic.constants.PlaylistSongSortType
 import com.mochyy.mochymusic.ui.component.detail.PlaylistSearchBar
 import com.mochyy.mochymusic.ui.component.detail.PlaylistSectionTitle
 import com.mochyy.mochymusic.ui.component.detail.PlaylistTrackBones
@@ -116,12 +122,31 @@ fun OnlinePlaylistScreen(
     val playerConnection = LocalPlayerConnection.current ?: return
     val coroutineScope = rememberCoroutineScope()
 
-    val isPlaying by playerConnection.isEffectivelyPlaying.collectAsState()
-    val mediaMetadata by playerConnection.mediaMetadata.collectAsState()
-    val queueTitle by playerConnection.queueTitle.collectAsState()
+    // read playback states only in the header and track rows so song changes skip recomposing the screen
+    val isPlayingState = playerConnection.isEffectivelyPlaying.collectAsState()
+    val mediaMetadataState = playerConnection.mediaMetadata.collectAsState()
+    val queueTitleState = playerConnection.queueTitle.collectAsState()
 
     val playlist by viewModel.playlist.collectAsState()
-    val songs by viewModel.playlistSongs.collectAsState()
+    val sourceSongs by viewModel.playlistSongs.collectAsState()
+    var sort by rememberSaveable { mutableStateOf(PlaylistSongSortType.CUSTOM) }
+    var descending by rememberSaveable { mutableStateOf(false) }
+    val songs by produceState(sourceSongs, sourceSongs, sort, descending) {
+        // Keep the current visible order until the new sort is ready.
+        val input = sourceSongs
+        val order = sort
+        val reversed = descending
+        value = withContext(Dispatchers.Default) {
+            val ordered = when (order) {
+                PlaylistSongSortType.NAME -> input.sortedWith(compareBy(String.CASE_INSENSITIVE_ORDER) { it.title })
+                PlaylistSongSortType.ARTIST -> input.sortedWith(compareBy(String.CASE_INSENSITIVE_ORDER) { it.artists.firstOrNull()?.name.orEmpty() })
+                PlaylistSongSortType.ALBUM -> input.sortedWith(compareBy(String.CASE_INSENSITIVE_ORDER) { it.album?.name.orEmpty() })
+                PlaylistSongSortType.DURATION -> input.sortedBy { it.duration }
+                else -> input
+            }
+            if (reversed && order != PlaylistSongSortType.CUSTOM) ordered.asReversed() else ordered
+        }
+    }
     val dbPlaylist by viewModel.dbPlaylist.collectAsState()
     val relatedItems by viewModel.relatedItems.collectAsState()
     val isLoading by viewModel.isLoading.collectAsState()
@@ -164,8 +189,11 @@ fun OnlinePlaylistScreen(
     }
 
     LaunchedEffect(filteredSongs) {
+        if (selection.isEmpty()) return@LaunchedEffect
+        val validIds = HashSet<String>(filteredSongs.size)
+        filteredSongs.forEach { validIds.add(it.second.id) }
         selection.fastForEachReversed { songId ->
-            if (filteredSongs.find { it.second.id == songId } == null) {
+            if (songId !in validIds) {
                 selection.remove(songId)
             }
         }
@@ -265,16 +293,27 @@ fun OnlinePlaylistScreen(
         if (!isSearching) {
             item(key = "playlist_header") {
                 // read here, not at the top of the screen: a new queue then only redraws the header
-                val isThisQueue = queueTitle == currentPlaylist.title
+                val isThisQueue = queueTitleState.value == currentPlaylist.title
                 val isEditableRemote = currentPlaylist.id == "LM" || currentPlaylist.isEditable
                 PlaylistHeader(
+                    sortControl = {
+                        PlaylistSortControl(
+                            current = sort, descending = descending,
+                            options = listOf(PlaylistSongSortType.CUSTOM, PlaylistSongSortType.NAME,
+                                PlaylistSongSortType.ARTIST, PlaylistSongSortType.ALBUM, PlaylistSongSortType.DURATION),
+                            label = { stringResource(playlistSortLabel(it)) },
+                            onSelect = { sort = it },
+                            onToggleDirection = { descending = !descending },
+                            showDirection = { it != PlaylistSongSortType.CUSTOM },
+                        )
+                    },
                     onSearchClick = { isSearching = true },
                     title = currentPlaylist.title,
                     creators = listOfNotNull(
                         currentPlaylist.author?.let { CreatorUi(name = it.name, artistId = it.id) }
                     ),
                     stats = playlistStats(context.resources.getQuantityString(R.plurals.n_song, songs.size, songs.size), totalSeconds),
-                    isPlaying = isThisQueue && isPlaying,
+                    isPlaying = isThisQueue && isPlayingState.value,
                     onPlayClick = {
                         if (isThisQueue) {
                             playerConnection.togglePlayPause()
@@ -301,7 +340,7 @@ fun OnlinePlaylistScreen(
                     },
                     isSaved = if (isEditableRemote) null else dbPlaylist?.playlist?.bookmarkedAt != null,
                     onSaveClick = {
-                        database.toggleSavedPlaylist(currentPlaylist, dbPlaylist, songs, coroutineScope)
+                        database.toggleSavedPlaylist(currentPlaylist, dbPlaylist, sourceSongs, coroutineScope)
                     },
                 )
             }
@@ -316,29 +355,35 @@ fun OnlinePlaylistScreen(
                 if (it) selection.add(songItem.id) else selection.remove(songItem.id)
             }
 
+            val subtitle = remember(songItem.id, songItem.artists, songItem.duration) {
+                "${songItem.artists.joinToString { it.name }} • ${makeTimeString(songItem.duration?.times(1000L))}"
+            }
+
             SongSwipeBox(
                 modifier = Modifier.animateItem(),
                 enabled = !inSelectMode,
                 library = { librarySwipeAction(songItem) },
                 queue = { queueSwipeAction { songItem.toMediaItem() } },
             ) {
-                val active = mediaMetadata?.id == songItem.id
+                val active = mediaMetadataState.value?.id == songItem.id
                 PlaylistTrackRow(
                     thumbnailUrl = songItem.thumbnail,
                     songId = songItem.id,
+                    metadata = { songItem.toMediaMetadata() },
                     title = songItem.title,
-                    subtitle = "${songItem.artists.joinToString { it.name }} • ${makeTimeString(songItem.duration?.times(1000L))}",
+                    subtitle = subtitle,
                     isActive = active,
-                    isPlaying = active && isPlaying,
+                    isPlaying = active && isPlayingState.value,
                     modifier = Modifier.revealOnAppear(
                         key = "track_${songItem.id}",
                         seenState = revealSeen,
-                        delayMillis = minOf(position, 8) * 28,
+                        delayMillis = if (position < 9) position * 28 else 0,
+                        skipNow = { lazyListState.isScrollInProgress },
                     ),
                     onClick = {
                         if (inSelectMode) {
                             onCheckedChange(songItem.id !in selection)
-                        } else if (songItem.id == mediaMetadata?.id) {
+                        } else if (songItem.id == mediaMetadataState.value?.id) {
                             playerConnection.togglePlayPause()
                         } else {
                             playerConnection.playQueue(
