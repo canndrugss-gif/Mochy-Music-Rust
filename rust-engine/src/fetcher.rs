@@ -77,24 +77,23 @@ impl StreamFetcher {
             return Ok(path);
         }
 
-        let mut request = self.agent.get(url);
-        for (name, value) in headers {
-            request = request.header(name.as_str(), value.as_str());
+        // googlevideo cuts long single GETs partway (phone report
+        // 2026-12-22, preload peer-disconnected at 57 s), so download
+        // through the same piece-wise RangeSource the decks use, and
+        // retry a dropped connection a couple of times; store()
+        // truncates the .part file on each attempt
+        let mut last_err = None;
+        for attempt in 0..3 {
+            if attempt > 0 {
+                std::thread::sleep(std::time::Duration::from_millis(700 * attempt));
+            }
+            let mut reader = self.open_range(url, headers)?;
+            match self.cache.store(url, &mut reader) {
+                Ok(path) => return Ok(path),
+                Err(e) => last_err = Some(e),
+            }
         }
-
-        let response = request.call().map_err(|e| {
-            EngineError::network(format!("GET {url}: {e}"))
-        })?;
-
-        if response.status().as_u16() >= 400 {
-            return Err(EngineError::network(format!(
-                "GET {url}: status {}",
-                response.status()
-            )));
-        }
-
-        let mut reader = response.into_body().into_reader();
-        self.cache.store(url, &mut reader)
+        Err(last_err.expect("at least one attempt"))
     }
 
     /// Pre-buffer the next song in the background. Returns immediately; the
@@ -338,15 +337,41 @@ pub struct RangeSource {
     chunk_start: u64,
 }
 
-const RANGE_CHUNK: u64 = 256 * 1024;
+const RANGE_CHUNK: u64 = 1024 * 1024;
 
 impl RangeSource {
     fn fetch_window(&mut self, start: u64) -> std::io::Result<()> {
-        let end = start + RANGE_CHUNK - 1;
-        let mut request = self
-            .agent
-            .get(&self.url)
-            .header("Range", format!("bytes={start}-{end}"));
+        let mut end = start + RANGE_CHUNK - 1;
+        if let Some(total) = self.total {
+            if start >= total {
+                self.chunk = Vec::new();
+                self.chunk_start = start;
+                return Ok(());
+            }
+            end = end.min(total - 1);
+        }
+        // googlevideo serves long reads in pieces addressed by a `range`
+        // query parameter; plain Range-header windows get refused partway
+        // through the song (~1 MB in, phone report 2026-12-19). Relentless'
+        // own ChunkedStreams fetches exactly this way.
+        // Exactly like Relentless' ChunkedStreams: only add the piece
+        // parameter when the URL does not already carry one. A URL that
+        // arrives with its own range is left untouched and read with a
+        // plain Range header instead.
+        let piece_mode = self.url.contains("googlevideo.com")
+            && query_param_u64(&self.url, "range").is_none()
+            && !self.url.contains("&range=")
+            && !self.url.contains("?range=");
+        let url = if piece_mode {
+            let sep = if self.url.contains('?') { '&' } else { '?' };
+            format!("{}{sep}range={start}-{end}", self.url)
+        } else {
+            self.url.clone()
+        };
+        let mut request = self.agent.get(&url);
+        if !piece_mode {
+            request = request.header("Range", format!("bytes={start}-{end}"));
+        }
         for (name, value) in &self.headers {
             request = request.header(name.as_str(), value.as_str());
         }
@@ -375,13 +400,21 @@ impl RangeSource {
             .and_then(|v| v.to_str().ok())
             .and_then(|v| v.parse::<u64>().ok())
         {
-            if status == 200 {
+            // In piece mode a 200 carries only this piece; the song's
+            // length comes from the URL's clen parameter instead.
+            if status == 200 && !piece_mode {
                 self.total = Some(len);
             }
         }
+        if self.total.is_none() {
+            self.total = query_param_u64(&self.url, "clen");
+        }
         let mut reader = response.into_body().into_reader();
         let mut buf = Vec::new();
-        if status == 200 && start > 0 {
+        // piece mode already returns exactly the requested window, and a
+        // 206/content-range response starts at the offset too; only a plain
+        // 200 full-body response needs skipping to the offset
+        if status == 200 && start > 0 && !piece_mode {
             // server ignored the range: skip to the wanted offset
             use std::io::Read as _;
             let mut remaining = start;
@@ -469,6 +502,18 @@ impl symphonia::core::io::MediaSource for RangeSource {
     }
 }
 
+fn query_param_u64(url: &str, name: &str) -> Option<u64> {
+    let query = url.split('?').nth(1)?;
+    query.split('&').find_map(|pair| {
+        let (k, v) = pair.split_once('=')?;
+        if k == name {
+            v.parse::<u64>().ok()
+        } else {
+            None
+        }
+    })
+}
+
 impl StreamFetcher {
     pub fn open_range(
         &self,
@@ -480,7 +525,7 @@ impl StreamFetcher {
             url: url.to_string(),
             headers: headers.to_vec(),
             pos: 0,
-            total: None,
+            total: query_param_u64(url, "clen"),
             chunk: Vec::new(),
             chunk_start: 0,
         })

@@ -146,7 +146,7 @@ fun ModuleScreen(navController: NavController, id: String, viewModel: ModulesVie
                     entry = entry,
                     updating = viewModel.updating.collectAsState().value == id,
                     checking = viewModel.checkingUpdate.collectAsState().value == id,
-                    onUpdate = { scope.launch { context.updateModule(viewModel, entry) } },
+                    onUpdate = { scope.launch { context.updateModule(viewModel, entry, overlay) } },
                     onCheck = { viewModel.checkUpdate(id) },
                 )
                 AccountActions(
@@ -161,6 +161,9 @@ fun ModuleScreen(navController: NavController, id: String, viewModel: ModulesVie
                     OpenIntegrationCard(onClick = { navController.navigate(com.mochyy.mochymusic.ui.screens.settings.integrations.integrationManageRoute(id)) })
                 }
                 if (entry.adds(ModuleFeature.AudioSource)) DataSaverCard(entry)
+                if (id == com.mochyy.mochymusic.module.monochrome.MonochromeModule.Id) SupportMonochromeCard()
+                ProviderDetails(entry)
+                PlaylistPermissions(entry)
                 ModuleOptions(
                     entry = entry,
                     onPick = { choice, option -> viewModel.setPick(id, choice, option) },
@@ -282,6 +285,36 @@ internal fun BackButton(onClick: () -> Unit) {
     }
 }
 
+// monochrome is free but its servers aren't, so its page always has a way to help
+@Composable
+private fun SupportMonochromeCard() {
+    Spacer(Modifier.height(10.dp))
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(Color.White.copy(alpha = 0.1f), com.mochyy.mochymusic.ui.theme.RoundedCornerShape(22.dp))
+            .clickable { com.mochyy.mochymusic.modules.MonochromeSupport.asked.value = true }
+            .padding(horizontal = 18.dp, vertical = 14.dp),
+    ) {
+        Icon(
+            painterResource(R.drawable.monochrome_mark),
+            contentDescription = null,
+            tint = Color.White,
+            modifier = Modifier.size(18.dp),
+        )
+        Spacer(Modifier.width(12.dp))
+        Text(
+            stringResource(R.string.monochrome_support_open),
+            fontFamily = InterFontFamily,
+            fontWeight = FontWeight.SemiBold,
+            fontSize = 15.sp,
+            color = Color.White,
+            modifier = Modifier.weight(1f),
+        )
+    }
+}
+
 @Composable
 private fun OpenIntegrationCard(onClick: () -> Unit) {
     Spacer(Modifier.height(10.dp))
@@ -343,9 +376,13 @@ private fun RemoveButton(onClick: () -> Unit) {
 }
 
 /** brings in a module's newer copy and says how it went */
-internal suspend fun android.content.Context.updateModule(viewModel: ModulesViewModel, entry: ModuleEntry) {
+internal suspend fun android.content.Context.updateModule(viewModel: ModulesViewModel, entry: ModuleEntry, overlay: com.mochyy.mochymusic.ui.component.PopupSheetState) {
     val name = entry.module.info.name
     val result = viewModel.update(entry.id)
+    if (result is com.mochyy.mochymusic.modules.ModuleRegistry.LinkCheck.Ready && result.needsReview) {
+        overlay.showAddCheckedSheet(result, viewModel) {}
+        return
+    }
     val problem = linkProblem(this, result)
     val message = if (problem == null) getString(R.string.module_updated, name) else getString(R.string.module_update_failed, name, problem)
     Toast.makeText(this, message, Toast.LENGTH_LONG).show()
