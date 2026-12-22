@@ -102,7 +102,8 @@ internal val ProfileTagStyle = TextStyle(
     color = Color(0xFFB5B5B5),
 )
 
-internal fun profileTag(cardNumber: String) = "PROFILE USR#$cardNumber"
+@Composable
+internal fun profileTag(cardNumber: String) = stringResource(R.string.profile_tag, cardNumber)
 
 private val NameTagGap = 10.dp
 private val PillGrey = Color(0xFF2E2E2E)
@@ -210,11 +211,6 @@ internal fun UserProfilePage(
         // room to scroll the last row clear of the mini player and the nav bar
         Spacer(Modifier.height(180.dp))
     }
-}
-
-/** Hidden until the flying copy of this part has landed on it. */
-private fun Modifier.landedOnly(state: ProfileMorphState): Modifier = graphicsLayer {
-    alpha = if (state.isOpen) 1f else 0f
 }
 
 /** The name with the card number on its baseline beside it, or tucked under it when there isn't room. */

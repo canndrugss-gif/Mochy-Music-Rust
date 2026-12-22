@@ -136,6 +136,7 @@ class ModuleSide : ModuleBridge, SurfaceBridge {
     }
 
     private suspend fun run(method: String, args: JsonObject, data: ByteArray?, reply: BridgeReply): JsonElement = when (method) {
+        "libExpose.start" -> JsonNull.also { (module as com.mochyy.mochymusic.module.LibExpose.Provider).onAppStart() }
         "verifyAccount" -> Wire.accountToJson(module.verifyAccount())
         "resolve" -> Wire.resultToJson(source().resolve(Wire.trackFrom(args.obj("track")), Wire.mapFrom(args["picks"])), ::licenseId)
         "diagnose" -> {
@@ -209,6 +210,7 @@ class ModuleSide : ModuleBridge, SurfaceBridge {
         }
         "transcript" -> JsonPrimitive(catalog().transcript(args.text("videoId").orEmpty()))
         "accountInfo" -> catalog().accountInfo()?.let { Wire.encode(it) } ?: JsonNull
+        "accounts" -> Wire.encode(catalog().accounts())
         "musicHistory" -> catalog().musicHistory(args.text("hlOverride"), args.int("maxRequests") ?: 1)?.let { Wire.encode(it) } ?: JsonNull
         "library" -> catalog().library(args.text("browseId").orEmpty(), args.int("tabIndex") ?: 0)?.let { Wire.encode(it) } ?: JsonNull
         "libraryContinuation" -> catalog().libraryContinuation(args.text("continuation").orEmpty())?.let { Wire.encode(it) } ?: JsonNull
@@ -340,7 +342,13 @@ class ModuleSide : ModuleBridge, SurfaceBridge {
     private fun licenseFor(id: String?): LicenseServer =
         synchronized(licenses) { licenses[id] } ?: throw IllegalStateException("That stream's license is gone, start it again")
 
-    private class HostOverBridge(private val bridge: HostBridge) : ModuleHost {
+    private class HostOverBridge(private val bridge: HostBridge) : ModuleHost, com.mochyy.mochymusic.module.LibExpose.Host {
+        override fun playlists(request: String): String = try {
+            bridge.playlists(request)
+        } catch (_: NoSuchMethodError) {
+            com.mochyy.mochymusic.module.LibExpose.UNAVAILABLE
+        }
+
         override val storage = object : ModuleStorage {
             override fun get(key: String): String? = bridge.get(key)
             override fun set(key: String, value: String?) = bridge.set(key, value)
