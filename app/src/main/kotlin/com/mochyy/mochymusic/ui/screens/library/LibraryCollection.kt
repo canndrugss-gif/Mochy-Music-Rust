@@ -2,6 +2,8 @@
 
 package com.mochyy.mochymusic.ui.screens.library
 
+import com.mochyy.mochymusic.ui.component.playlistDrop
+import com.mochyy.mochymusic.ui.component.songRow
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
@@ -160,6 +162,29 @@ private fun <T> layoutOf(
     )
 }
 
+// caches the last layout per collection page so opening playlists, albums or artists skips loading bones
+private object LibraryCollectionLayoutCache {
+    private class CachedEntry(val items: List<*>, val grid: Boolean, val layout: CollectionLayout<*>)
+
+    private val entries = HashMap<String, CachedEntry>(6)
+
+    @Suppress("UNCHECKED_CAST")
+    fun <T> get(pageKey: String, items: List<T>, query: String, grid: Boolean): CollectionLayout<T>? {
+        if (query.isNotBlank()) return null
+        val hit = synchronized(entries) { entries[pageKey] } ?: return null
+        if (hit.grid != grid) return null
+        if (hit.items === items || (hit.items.size == items.size && hit.items.firstOrNull() == items.firstOrNull() && hit.items.lastOrNull() == items.lastOrNull())) {
+            return hit.layout as? CollectionLayout<T>
+        }
+        return null
+    }
+
+    fun <T> put(pageKey: String, items: List<T>, query: String, grid: Boolean, layout: CollectionLayout<T>) {
+        if (query.isNotBlank()) return
+        synchronized(entries) { entries[pageKey] = CachedEntry(items, grid, layout) }
+    }
+}
+
 // the page itself, open and play get the items in the order shown so a tap or play queues what's on screen, and the page key remembers this page's list or grid choice on its own
 @Composable
 fun <T> LibraryCollectionPage(
@@ -193,8 +218,18 @@ fun <T> LibraryCollectionPage(
     // a letter picked on the rail glides in just under the collapsed bar instead of hiding behind it
     val glide = rememberIndexGlide(listState, landing = indexLandingUnderBar())
 
-    val layout by produceState<CollectionLayout<T>?>(null, items, query.text, grid) {
-        value = withContext(Dispatchers.Default) { layoutOf(items, toEntry, query.text, grid, secondsOf) }
+    val initialLayout = remember(pageKey, items, query.text, grid) {
+        LibraryCollectionLayoutCache.get(pageKey, items, query.text, grid)
+    }
+    val layout by produceState<CollectionLayout<T>?>(initialLayout, pageKey, items, query.text, grid) {
+        val hit = LibraryCollectionLayoutCache.get(pageKey, items, query.text, grid)
+        if (hit != null) {
+            value = hit
+        } else {
+            val built = withContext(Dispatchers.Default) { layoutOf(items, toEntry, query.text, grid, secondsOf) }
+            LibraryCollectionLayoutCache.put(pageKey, items, query.text, grid, built)
+            value = built
+        }
     }
 
     if (searching) {
@@ -299,6 +334,7 @@ fun <T> LibraryCollectionPage(
                     val entry = row.entry
                     val active = entry.songId != null && entry.songId == nowPlaying.value?.id
                     PlaylistTrackRow(
+                        modifier = Modifier.playlistDrop(row.item as? com.mochyy.mochymusic.db.entities.Playlist),
                         thumbnailUrl = entry.thumbnailUrl,
                         title = entry.title,
                         subtitle = entry.subtitle.orEmpty(),
@@ -322,7 +358,9 @@ fun <T> LibraryCollectionPage(
                             round = roundCovers,
                             onClick = { onOpen(item, shown.ordered) },
                             onLongClick = { onMenu(item) },
-                            modifier = Modifier.weight(1f),
+                            modifier = Modifier.weight(1f)
+                                .playlistDrop(item as? com.mochyy.mochymusic.db.entities.Playlist)
+                                .songRow(entry.songId, entry.title, entry.subtitle, entry.thumbnailUrl, whole = true),
                         )
                     }
                     // the last row's tiles stay the size of a full row's

@@ -8,6 +8,7 @@ import android.app.NotificationManager
 import android.content.Context
 import android.content.res.Configuration
 import android.os.Build
+import androidx.annotation.StringRes
 import androidx.datastore.preferences.core.edit
 import coil3.ImageLoader
 import coil3.PlatformContext
@@ -18,6 +19,7 @@ import coil3.memory.MemoryCache
 import coil3.svg.SvgDecoder
 import coil3.request.CachePolicy
 import coil3.request.allowHardware
+import coil3.request.allowRgb565
 import coil3.request.crossfade
 import com.mochyy.mochymusic.backend.CatalogBackend
 import com.mochyy.mochymusic.module.catalog.CatalogLocale
@@ -61,11 +63,17 @@ class App : Application(), SingletonImageLoader.Factory {
     lateinit var applicationScope: CoroutineScope
 
     @Inject
-    lateinit var musicDatabase: com.mochyy.mochymusic.db.MusicDatabase
+    lateinit var musicDatabase: dagger.Lazy<com.mochyy.mochymusic.db.MusicDatabase>
 
     // only built once a tv is paired, it pulls in the downloads
     @Inject
     lateinit var phoneLink: dagger.Lazy<com.mochyy.mochymusic.link.phone.PhoneLinkHost>
+
+    @Inject
+    lateinit var socials: dagger.Lazy<com.mochyy.mochymusic.social.Socials>
+
+    @Inject
+    lateinit var sharedPlaylists: dagger.Lazy<com.mochyy.mochymusic.social.SharedPlaylists>
 
     override fun attachBaseContext(base: Context) {
         super.attachBaseContext(base)
@@ -74,8 +82,11 @@ class App : Application(), SingletonImageLoader.Factory {
     }
 
     override fun onCreate() {
+        appContextRef = this
         // the pack sandbox is a locked process with no files, so none of mochy's start-up can run in it
         if (com.mochyy.mochymusic.modules.pack.sandbox.PackSandbox.isSandboxProcess()) return
+        // chylog is cilok
+        if (com.mochyy.mochymusic.utils.chylog.ChyLog.isLogProcess()) return
         // init random-key vault first so transfer restore and settings can use it right away
         com.mochyy.mochymusic.utils.SecretVault.init(this)
         com.mochyy.mochymusic.importer.transfer.TransferRestore.applyPending(this)
@@ -89,6 +100,8 @@ class App : Application(), SingletonImageLoader.Factory {
         if (BuildConfig.DEBUG || BuildConfig.BUILD_TYPE == "fast") {
             Timber.plant(Timber.DebugTree())
         }
+        // mboh
+        if (isMainProcess(this)) com.mochyy.mochymusic.utils.chylog.ChyLog.start(this)
 
         PreferencesCache.start(this, applicationScope)
         com.mochyy.mochymusic.profiles.ProfileIdentity.start(this, applicationScope)
@@ -97,34 +110,26 @@ class App : Application(), SingletonImageLoader.Factory {
         applicationScope.launch(kotlinx.coroutines.Dispatchers.IO) { (dataStore as? com.mochyy.mochymusic.utils.SecretPreferences)?.sealLeftovers() }
         com.mochyy.mochymusic.utils.NotRecommended.init(this)
         com.mochyy.mochymusic.utils.AiMusicFilter.init(this)
+        com.mochyy.mochymusic.utils.BlockedArtists.init(this)
 
+        // defer one-time db cleanup and migrations until after launch intro so frame 1 skips sqlite contention
         applicationScope.launch(Dispatchers.IO) {
+            com.mochyy.mochymusic.ui.launch.LaunchGate.awaitIntro()
             try {
-                musicDatabase.query { purgeTimestampArtists() }
+                musicDatabase.get().query { purgeTimestampArtists() }
             } catch (e: Exception) {
                 reportException(e)
             }
-        }
-
-        applicationScope.launch(Dispatchers.IO) {
-            // the plain 5 s crossfade used to be the default and onboarding's pick, and it never mixed a thing: anyone left on it moves to crossmix once
             try {
-                if (dataStore.data.first()[CrossmixDefaultMovedKey] != true) {
-                    dataStore.edit { prefs ->
-                        if (prefs[CrossmixModeKey] == CrossmixMode.AUTO_CROSSFADE.name) prefs[CrossmixModeKey] = CrossmixMode.CROSSMIX.name
-                        prefs[CrossmixDefaultMovedKey] = true
+                val prefs = dataStore.data.first()
+                if (prefs[CrossmixDefaultMovedKey] != true) {
+                    dataStore.edit { p ->
+                        if (p[CrossmixModeKey] == CrossmixMode.AUTO_CROSSFADE.name) p[CrossmixModeKey] = CrossmixMode.CROSSMIX.name
+                        p[CrossmixDefaultMovedKey] = true
                     }
                 }
-            } catch (e: Exception) {
-                reportException(e)
-            }
-        }
-
-        applicationScope.launch(Dispatchers.IO) {
-            // lyrics saved by older versions are cleared once the first time 7.1.0 runs so every song fetches them fresh, only the lyrics table is touched and lyrics someone typed in or edited by hand are kept
-            try {
-                if ((dataStore.data.first()[LyricsCacheWipeKey] ?: 0) < LyricsCacheWipeGeneration) {
-                    musicDatabase.clearFetchedLyrics(
+                if ((prefs[LyricsCacheWipeKey] ?: 0) < LyricsCacheWipeGeneration) {
+                    musicDatabase.get().clearFetchedLyrics(
                         keepProviders = listOf(
                             com.mochyy.mochymusic.viewmodels.LyricsMenuViewModel.USER_EDITED,
                             "Manual",
@@ -137,10 +142,9 @@ class App : Application(), SingletonImageLoader.Factory {
             }
         }
 
-        applicationScope.launch {
-            initializeSettings()
-            observeSettingsChanges()
-        }
+        // observe settings once from a single collector instead of duplicating initial setup
+        initializeStaticHooks()
+        observeSettingsChanges()
 
         // potoken webview and innertubex both boot on demand when a song actually needs them, keeping ~80 mb of chromium and quackjs out of startup and background ram
 
@@ -152,10 +156,26 @@ class App : Application(), SingletonImageLoader.Factory {
             com.mochyy.mochymusic.link.phone.PhoneLinkService.start(this@App)
         }
 
+        applicationScope.launch(Dispatchers.Main) {
+            // the social profile's listening time follows along whenever mochy comes to the front, after the intro so it never shares the first frames
+            com.mochyy.mochymusic.ui.launch.LaunchGate.awaitIntro()
+            // shared playlists catch up at the same moment, and start sending your edits as you make them
+            val push = {
+                applicationScope.launch(Dispatchers.IO) {
+                    socials.get().pushListeningTimeSoon()
+                    sharedPlaylists.get().start()
+                    sharedPlaylists.get().syncAllSoon()
+                }
+            }
+            androidx.lifecycle.ProcessLifecycleOwner.get().lifecycle.addObserver(
+                androidx.lifecycle.LifecycleEventObserver { _, event -> if (event == androidx.lifecycle.Lifecycle.Event.ON_START) push() },
+            )
+        }
+
         applicationScope.launch(Dispatchers.IO) {
             // local songs whose cover file was cleared away get it back from the song's own file, after the intro so it doesn't share the disk with the first frames
             com.mochyy.mochymusic.ui.launch.LaunchGate.awaitIntro()
-            runCatching { com.mochyy.mochymusic.importer.LocalArtwork.repair(this@App, musicDatabase) }
+            runCatching { com.mochyy.mochymusic.importer.LocalArtwork.repair(this@App, musicDatabase.get()) }
                 .onFailure { Timber.w(it, "Repairing local covers failed") }
             // once: the cover every song of an album saved for itself becomes one shared file, and huge ones shrink
             runCatching { com.mochyy.mochymusic.importer.LocalArtwork.compact(this@App) }
@@ -174,43 +194,19 @@ class App : Application(), SingletonImageLoader.Factory {
         AppLanguage.refreshApplicationResources(this)
     }
 
-    private suspend fun initializeSettings() {
-        val settings = dataStore.data.first()
-        com.mochyy.mochymusic.utils.OfflineMode.set(settings[OfflineModeKey] ?: false)
+    private fun initializeStaticHooks() {
         com.mochyy.mochymusic.utils.DataSaver.attach(this)
-        val locale = AppLanguage.systemLocale(this)
-        val languageTag = locale.language
-
-        CatalogBackend.locale = CatalogLocale(
-            gl = settings[ContentCountryKey]?.takeIf { it != SYSTEM_DEFAULT }
-                ?: locale.country.takeIf { it in CountryCodeToName }
-                ?: "US",
-            hl = settings[ContentLanguageKey]?.takeIf { it != SYSTEM_DEFAULT }
-                ?: locale.language.takeIf { it in LanguageCodeToName }
-                ?: languageTag.takeIf { it in LanguageCodeToName }
-                ?: "en"
-        )
-
-        AppProxy.apply(AppProxy.configFrom(settings))
-        // share mochy's pooled okhttp client so last.fm scrobbling doesn't spin a second connection pool and dispatcher
         com.music.lastfm.Audioscrobbler.httpClient = AppProxy.sharedClient
-
-        CatalogBackend.useLoginForBrowse = settings[UseLoginForBrowse] ?: true
-        CatalogBackend.ipVersion = settings[IpVersionKey]?.toEnum(defaultValue = IpVersion.AUTO) ?: IpVersion.AUTO
-        val savedEngine = settings[StreamBackendKey]?.toEnum(defaultValue = StreamBackend.INNERTUBEX) ?: StreamBackend.INNERTUBEX
-        CatalogBackend.streamEngine = if (savedEngine == StreamBackend.CLASSIC) "legacy" else "innertubex"
-        CatalogBackend.accountIsPremium = settings[YtAccountIsPremiumKey]
         CatalogBackend.onPremiumDetected = { isPremium ->
             applicationScope.launch(Dispatchers.IO) {
                 runCatching { dataStore.edit { it[YtAccountIsPremiumKey] = isPremium } }
             }
         }
-
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val channel = NotificationChannel(
                 "updates",
                 getString(R.string.update_channel_name),
-                NotificationManager.IMPORTANCE_DEFAULT
+                NotificationManager.IMPORTANCE_DEFAULT,
             ).apply {
                 description = getString(R.string.update_channel_desc)
             }
@@ -247,10 +243,17 @@ class App : Application(), SingletonImageLoader.Factory {
                 if (!initialized || visitorData != lastVisitor) {
                     lastVisitor = visitorData
                     val cleaned = visitorData?.takeIf { it != "null" && it.isNotBlank() }
-                    CatalogBackend.visitorData = cleaned
-                        ?: CatalogBackend.refreshVisitorData().getOrNull()?.also { newVisitorData ->
-                            dataStore.edit { settings -> settings[VisitorDataKey] = newVisitorData }
+                    if (cleaned != null) {
+                        CatalogBackend.visitorData = cleaned
+                    } else {
+                        // fetch visitor data in its own coroutine so network stalls never block subsequent settings updates
+                        applicationScope.launch(Dispatchers.IO) {
+                            CatalogBackend.refreshVisitorData().getOrNull()?.let { newVisitorData ->
+                                CatalogBackend.visitorData = newVisitorData
+                                runCatching { dataStore.edit { settings -> settings[VisitorDataKey] = newVisitorData } }
+                            }
                         }
+                    }
                 }
 
                 val dataSyncId = prefs[DataSyncIdKey]
@@ -335,55 +338,79 @@ class App : Application(), SingletonImageLoader.Factory {
     @Suppress("DEPRECATION")
     override fun onTrimMemory(level: Int) {
         super.onTrimMemory(level)
+        if (!isMainProcess(this) || !::applicationScope.isInitialized) return
         com.mochyy.mochymusic.utils.AppMemory.onTrimMemory(this, level, applicationScope)
     }
 
     override fun newImageLoader(context: PlatformContext): ImageLoader {
-        // read from the already-warmed preferences cache so the first image never blocks the main thread
         val tv = isTelevision()
         val lowRam = tv || isLowRamDevice()
         val defaultDiskCacheMb = if (tv) 128 else 512
-        val cacheSize = com.mochyy.mochymusic.utils.PreferencesCache.current(dataStore)[MaxImageCacheSizeKey] ?: defaultDiskCacheMb
         return ImageLoader.Builder(this).apply {
             components {
                 add(coil3.network.okhttp.OkHttpNetworkFetcherFactory(callFactory = { AppProxy.sharedClient }))
                 add(SvgDecoder.Factory())
                 add(com.mochyy.mochymusic.utils.ImageRetry)
             }
-            // covers ease in as they arrive; coil skips the fade for ones already in memory, so scrolling back never flickers
             crossfade(300)
             allowHardware(Build.VERSION.SDK_INT >= Build.VERSION_CODES.P)
+            allowRgb565(true)
 
             memoryCache {
-                // scale coil's bitmap pool by device ram tier so tv boxes, low-ram and mid-tier phones stay well below ram caps
                 val am = getSystemService(android.app.ActivityManager::class.java)
                 val percent = when {
                     lowRam -> 0.08
-                    (am?.memoryClass ?: 256) <= 256 -> 0.10
-                    else -> 0.12
+                    (am?.memoryClass ?: 256) <= 256 -> 0.12
+                    else -> 0.15
                 }
                 MemoryCache.Builder()
                     .maxSizePercent(context, percent)
                     .build()
             }
-            if (cacheSize == 0) {
-                diskCachePolicy(CachePolicy.DISABLED)
-            } else {
-                // kept out of cache: some phones (tecno, infinix) empty the cache folder when the app closes, so every cover went grey offline; no_backup so backups and phone transfers skip it
-                val coverDir = noBackupFilesDir.resolve("coil")
-                // covers saved before this move along with it, a rename on the same disk is instant
-                cacheDir.resolve("coil").let { old -> if (old.exists() && !coverDir.exists()) old.renameTo(coverDir) }
-                diskCache(
+            // build disk cache lazily off the first ui image bind so folder checks never stall the main thread
+            diskCache {
+                val cacheSize = com.mochyy.mochymusic.utils.PreferencesCache.current(dataStore)[MaxImageCacheSizeKey] ?: defaultDiskCacheMb
+                if (cacheSize == 0) {
+                    null
+                } else {
+                    val coverDir = noBackupFilesDir.resolve("coil")
+                    cacheDir.resolve("coil").let { old -> if (old.exists() && !coverDir.exists()) old.renameTo(coverDir) }
                     DiskCache.Builder()
                         .directory(coverDir)
                         .maxSizeBytes(cacheSize * 1024 * 1024L)
                         .build()
-                )
+                }
             }
         }.build()
     }
 
     companion object {
+        @Volatile
+        private var appContextRef: Context? = null
+
+        /** Application context for code without one of its own; available once the app is created. */
+        fun appContext(): Context = checkNotNull(appContextRef) { "Mochy app context is not ready" }
+
+        /** Localized string for code without a context. */
+        fun string(@StringRes id: Int, vararg args: Any): String = appContext().getString(id, *args)
+
+        // what the sync remembers about one youtube account, dropped on sign out and on an account switch so the next one starts clean and never gets the last one's likes
+        suspend fun forgetYouTubeSyncState(context: Context) {
+            context.dataStore.edit { settings ->
+                settings.remove(LastFullSyncKey)
+                settings.remove(YtSyncHoldKey)
+                settings.remove(SelectedYtmPlaylistsKey)
+                settings.remove(YtSyncSourcesTaggedKey)
+                settings.remove(YtHistoryLastSeenKey)
+            }
+            com.mochyy.mochymusic.importer.YouTubeLikesMemory.clear(context)
+            com.mochyy.mochymusic.importer.PendingYouTubeLikes.clear(context)
+            com.mochyy.mochymusic.importer.PendingYouTubePlaylists.clear(context)
+            com.mochyy.mochymusic.importer.PlaylistAddedHere.clearAll(context)
+            com.mochyy.mochymusic.importer.SyncUndo.clear(context)
+            com.mochyy.mochymusic.playback.YouTubePlayReporter.clearSentPlays()
+        }
+
         suspend fun forgetAccount(context: Context) {
             Timber.d("forgetAccount: Starting logout process")
 
@@ -398,12 +425,8 @@ class App : Application(), SingletonImageLoader.Factory {
                 settings.remove(AccountEmailKey)
                 settings.remove(AccountChannelHandleKey)
                 settings.remove(YtAccountIsPremiumKey)
-                settings.remove(LastFullSyncKey)
-                settings.remove(YtSyncHoldKey)
-                settings.remove(SelectedYtmPlaylistsKey)
-                settings.remove(YtSyncSourcesTaggedKey)
-                settings.remove(YtHistoryLastSeenKey)
             }
+            forgetYouTubeSyncState(context)
             Timber.d("forgetAccount: DataStore preferences cleared")
 
             Timber.d("forgetAccount: Clearing YouTube object auth state")
@@ -413,12 +436,6 @@ class App : Application(), SingletonImageLoader.Factory {
             CatalogBackend.authUser = null
             CatalogBackend.pageId = null
             CatalogBackend.accountIsPremium = null
-            com.mochyy.mochymusic.importer.YouTubeLikesMemory.clear(context)
-            com.mochyy.mochymusic.importer.PendingYouTubeLikes.clear(context)
-            com.mochyy.mochymusic.importer.PendingYouTubePlaylists.clear(context)
-            com.mochyy.mochymusic.importer.PlaylistAddedHere.clearAll(context)
-            com.mochyy.mochymusic.importer.SyncUndo.clear(context)
-            com.mochyy.mochymusic.playback.YouTubePlayReporter.clearSentPlays()
 
             Timber.d("forgetAccount: Clearing only YouTube/Google WebView session (preserving Spotify/Apple/Tidal)")
             withContext(Dispatchers.Main) {
