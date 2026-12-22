@@ -330,7 +330,7 @@ private fun TitleBlock(
 private fun TitleLines(mediaId: String, title: String, artist: String, modifier: Modifier, onBadgeClick: (() -> Unit)?) {
     val connection = LocalPlayerConnection.current ?: return
     val (showBadge) = rememberPreference(ShowFormatBadgeKey, defaultValue = true)
-    val (showSampleRate) = rememberPreference(ShowFormatSampleRateKey, defaultValue = false)
+    val (showSampleRate) = rememberPreference(ShowFormatSampleRateKey, defaultValue = true)
     Column(modifier = modifier) {
         val facts by remember(mediaId) { connection.streamFacts(mediaId) }.collectAsState(initial = null)
         val larp = rememberLarpMode()
@@ -357,6 +357,7 @@ private fun TitleLines(mediaId: String, title: String, artist: String, modifier:
                 StreamFormatBadge(
                     text = badge,
                     height = 18.dp,
+                    morph = true,
                     modifier = if (onBadgeClick != null) {
                         Modifier.clickable(interactionSource = null, indication = RemoteFocus, onClick = onBadgeClick)
                     } else Modifier,
