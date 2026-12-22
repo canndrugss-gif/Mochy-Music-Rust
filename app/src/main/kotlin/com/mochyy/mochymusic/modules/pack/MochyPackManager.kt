@@ -52,6 +52,7 @@ data class InstalledPackInfo(
     val installedAt: Long,
     val iconPath: String?,
     /** it came inside mochy's own apk, so it can be switched off but not removed */
+    val domains: Set<String> = emptySet(),
     val preinstalled: Boolean = false,
 )
 
@@ -65,6 +66,8 @@ data class PreparedPack(
     val fileName: String,
     val stagedFile: File,
     val alreadyInstalled: Boolean,
+    val domains: Set<String> = emptySet(),
+    val keyChanged: Boolean = false,
     /** the modules it brings along, each with the reason it can't be added when the phone's own check turned it away */
     val bundled: List<BundledModule> = emptyList(),
     val preinstalled: Boolean = false,
@@ -97,6 +100,7 @@ internal object MochyPackManager {
     private const val PacksKey = "installed_mochy_packs"
     private const val PackFileName = "pack.mochypck"
     private const val MaxPackBytes = MochyPackConstants.MAX_PAYLOAD_BYTES + MochyPackConstants.MAX_INDEX_BYTES
+    private val officialLoaders = java.util.concurrent.CopyOnWriteArrayList<java.lang.ref.WeakReference<DexClassLoader>>()
 
     /** quick magic check on a uri before falling back to regular zip module inspection */
     fun isPackUri(context: Context, uri: Uri): Boolean = runCatching {
@@ -143,7 +147,7 @@ internal object MochyPackManager {
         }.getOrDefault(false)
         if (!copied) {
             stagedFile.delete()
-            return PackCheckOutcome.Invalid("File couldn't be read or exceeds size limit")
+            return PackCheckOutcome.Invalid(com.mochyy.mochymusic.App.string(com.mochyy.mochymusic.R.string.s3_pack_read_failed))
         }
 
         val verified = when (val result = MochyPackReader.verify(stagedFile, expectedApiVersion = MODULE_API_VERSION)) {
@@ -156,16 +160,17 @@ internal object MochyPackManager {
 
         if (verified.index.providers.isEmpty()) {
             stagedFile.delete()
-            return PackCheckOutcome.Invalid("Pack declares no providers")
+            return PackCheckOutcome.Invalid(com.mochyy.mochymusic.App.string(com.mochyy.mochymusic.R.string.s3_pack_no_providers))
         }
         if (verified.index.codePath.isBlank()) {
             stagedFile.delete()
-            return PackCheckOutcome.Invalid("Pack declares no compiled code payload")
+            return PackCheckOutcome.Invalid(com.mochyy.mochymusic.App.string(com.mochyy.mochymusic.R.string.s3_pack_no_code_payload))
         }
 
         // inspect apk signing cert to distinguish official mochy-signed packs from community packs
         var official = false
-        var signerSha256: String? = verified.index.signerSha256
+        var signerSha256: String? = null
+        var domains = emptySet<String>()
         var dexCount = 0
         var bundled = verified.index.modules.map { BundledModule(it) }
         val tempDir = File(stageDir, "sig_probe").apply { mkdirs() }
@@ -175,7 +180,8 @@ internal object MochyPackManager {
             if (apk != null && apk.isFile) {
                 // the apk's own signature already covers a pack inside it, and debug builds aren't signed with the release key
                 official = preinstalled || CodeModules.signedLikeMochy(context, apk)
-                signerSha256 = CodeModules.signerFingerprints(context, apk).firstOrNull() ?: signerSha256
+                signerSha256 = CodeModules.signerFingerprints(context, apk).singleOrNull()
+                if (!official) domains = declaredDomains(apk)
                 dexCount = dexEntries(apk).size
             }
             // the compiler already ran these rules, but a pack can be made without it, so the phone runs them again
@@ -189,10 +195,11 @@ internal object MochyPackManager {
         // community code only runs in the sandbox, so turn away what the sandbox can't hold before anyone says yes
         if (!official) {
             val reason = when {
-                !PackSandbox.isSupported -> "Community packs need Android 8 or newer"
-                verified.index.nativeAbis.isNotEmpty() -> "Community packs can't bring native libraries, only packs signed by Mochy can"
-                dexCount == 0 -> "Pack has no code in it"
-                dexCount > 1 && Build.VERSION.SDK_INT < 27 -> "This pack needs Android 8.1 or newer"
+                signerSha256 == null -> com.mochyy.mochymusic.App.string(com.mochyy.mochymusic.R.string.s3_pack_signer_required)
+                !PackSandbox.isSupported -> com.mochyy.mochymusic.App.string(com.mochyy.mochymusic.R.string.s3_pack_needs_android8)
+                verified.index.nativeAbis.isNotEmpty() -> com.mochyy.mochymusic.App.string(com.mochyy.mochymusic.R.string.s3_pack_no_native)
+                dexCount == 0 -> com.mochyy.mochymusic.App.string(com.mochyy.mochymusic.R.string.s3_pack_no_code)
+                dexCount > 1 && Build.VERSION.SDK_INT < 27 -> com.mochyy.mochymusic.App.string(com.mochyy.mochymusic.R.string.s3_pack_needs_android81)
                 else -> null
             }
             if (reason != null) {
@@ -207,6 +214,7 @@ internal object MochyPackManager {
                 index = verified.index,
                 packSha256 = verified.packSha256,
                 signerSha256 = signerSha256,
+                domains = domains,
                 official = official,
                 fileName = fileName,
                 stagedFile = stagedFile,
@@ -215,6 +223,13 @@ internal object MochyPackManager {
                 preinstalled = preinstalled,
             ),
         )
+    }
+
+    private fun declaredDomains(apk: File): Set<String> = ZipFile(apk).use { zip ->
+        val entry = zip.getEntry("assets/mochy-domains.txt") ?: return emptySet()
+        require(entry.size in 0..16384)
+        val names = zip.getInputStream(entry).bufferedReader().use { it.readLines() }
+        com.mochyy.mochymusic.modules.security.ModuleTraffic.domains(names)
     }
 
     /** extracts a verified pack permanently, saves its approved sha-256 trust record, and starts its providers */
@@ -253,6 +268,7 @@ internal object MochyPackManager {
             description = prepared.index.description,
             packSha256 = prepared.packSha256,
             signerSha256 = prepared.signerSha256,
+            domains = prepared.domains,
             official = prepared.official,
             folder = folder,
             fileName = prepared.fileName,
@@ -357,6 +373,11 @@ internal object MochyPackManager {
         }
         apk.setReadOnly()
 
+        if (!info.preinstalled) {
+            if (info.official && !CodeModules.signedLikeMochy(context, apk)) return null
+            if (!info.official && (info.signerSha256 == null ||
+                    CodeModules.signerFingerprints(context, apk).singleOrNull() != info.signerSha256)) return null
+        }
         val bridges: () -> ModuleBridge = when {
             info.official -> inProcessBridges(context, dir, parts[0], apk)
             // community code never runs in mochy's own process, where it could read every file and key mochy has
@@ -364,6 +385,13 @@ internal object MochyPackManager {
             else -> sandboxBridges(context, "${info.packId}@${info.packSha256}", apk)
         }
 
+        val support = runCatching {
+            ZipFile(apk).use { zip ->
+                val file = zip.getEntry("assets/mochy-support.json") ?: return@use null
+                if (file.size !in 1..8192) return@use null
+                zip.getInputStream(file).bufferedReader().use { it.readText() }
+            }
+        }.getOrNull()
         val providers = mutableListOf<LoadedPackProvider>()
         for (spec in index.providers) {
             val opened = runCatching {
@@ -373,6 +401,7 @@ internal object MochyPackManager {
                     module.close()
                     null
                 } else {
+                    support?.let { com.mochyy.mochymusic.modules.ModuleSupport.register(module, it) }
                     LoadedPackProvider(module, spec, info)
                 }
             }.onFailure {
@@ -395,20 +424,77 @@ internal object MochyPackManager {
             nativeDir?.path,
             BridgeOnlyParent(MochyPackManager::class.java.classLoader!!),
         )
+        officialLoaders.removeAll { it.get() == null }
+        officialLoaders.add(java.lang.ref.WeakReference(loader))
         val bridgeClass = loader.loadClass(BridgedModule.ModuleSideClass)
         return { bridgeClass.getDeclaredConstructor().newInstance() as ModuleBridge }
+    }
+
+    fun releaseOfficialPackWebViews() {
+        for (ref in officialLoaders) {
+            val loader = ref.get() ?: continue
+            runCatching {
+                val cls = Class.forName("com.music.musixmatch.MusixmatchBrowser", false, loader)
+                val webViewField = cls.getDeclaredField("webView").apply { isAccessible = true }
+                if (webViewField.get(null) != null) {
+                    val instance = cls.getDeclaredField("INSTANCE").apply { isAccessible = true }.get(null)
+                    cls.getDeclaredMethod("release").apply { isAccessible = true }.invoke(instance)
+                }
+            }
+        }
+    }
+
+    // trims idle caches and socket pools kept inside official in-process packs when the ui hides
+    fun trimOfficialPackCaches() {
+        officialLoaders.removeAll { it.get() == null }
+        val mapTargets = arrayOf(
+            "com.mochyy.mochymusic.applecanvas.AppleMusicCanvasProvider" to "cache",
+            "com.mochyy.mochymusic.artistvideo.ArtistVideoCanvasProvider" to "cache",
+            "com.mochyy.mochymusic.canvas.AppleMusicArtistBackgroundProvider" to "cache",
+            "com.music.musixmatch.Musixmatch" to "pages",
+            "com.music.musixmatch.Musixmatch" to "songs",
+            "com.music.wikipedia.Wikipedia" to "songs",
+        )
+        for (ref in officialLoaders) {
+            val loader = ref.get() ?: continue
+            runCatching {
+                val runtime = Class.forName("com.mochyy.pack.essentials.PackRuntime", false, loader)
+                val pool = runtime.getDeclaredField("connectionPool").apply { isAccessible = true }.get(null)
+                pool?.javaClass?.getMethod("evictAll")?.invoke(pool)
+            }
+            for ((className, fieldName) in mapTargets) {
+                runCatching {
+                    val cls = Class.forName(className, false, loader)
+                    val map = cls.getDeclaredField(fieldName).apply { isAccessible = true }.get(null) as? MutableMap<*, *>
+                    map?.clear()
+                }
+            }
+        }
     }
 
     // each provider gets its own line into the sandbox, and the pack's dex is read from disk whenever the sandbox needs it again
     private fun sandboxBridges(context: Context, packKey: String, apk: File): () -> ModuleBridge =
         { SandboxBridge(context, packKey) { dexEntries(apk) } }
 
+    fun isolatedZip(context: Context, apk: File, hash: String): ModuleBridge =
+        SandboxBridge(context, "zip@$hash", permitted = { com.mochyy.mochymusic.modules.security.UnverifiedCode.active() }) {
+            check(CodeModules.digest(apk) == hash)
+            dexEntries(apk)
+        }
+
     // classes.dex, classes2.dex and on, in the order android itself reads them
     private fun dexEntries(apk: File): List<ByteArray> = ZipFile(apk).use { zip ->
+        var remaining = 64L * 1024 * 1024
         zip.entries().asSequence()
             .filter { !it.isDirectory && DexName.matches(it.name) }
             .sortedBy { it.name.removePrefix("classes").removeSuffix(".dex").toIntOrNull() ?: 1 }
-            .map { entry -> zip.getInputStream(entry).use { it.readBytes() } }
+            .map { entry ->
+                require(entry.size in 1..remaining)
+                remaining -= entry.size
+                val bytes = ByteArray(entry.size.toInt())
+                java.io.DataInputStream(zip.getInputStream(entry)).use { it.readFully(bytes) }
+                bytes
+            }
             .toList()
     }
 
@@ -494,6 +580,7 @@ internal object MochyPackManager {
                     .put("description", p.description)
                     .put("packSha256", p.packSha256)
                     .put("signerSha256", p.signerSha256)
+                    .put("domains", JSONArray(p.domains.toList()))
                     .put("official", p.official)
                     .put("folder", p.folder)
                     .put("fileName", p.fileName)
@@ -525,6 +612,9 @@ internal object MochyPackManager {
             description = obj.optString("description", ""),
             packSha256 = sha,
             signerSha256 = obj.optString("signerSha256").takeIf { it.isNotBlank() },
+            domains = obj.optJSONArray("domains")?.let { hosts ->
+                (0 until hosts.length()).map { hosts.getString(it) }.toSet()
+            }.orEmpty(),
             official = obj.optBoolean("official", false),
             folder = folder,
             fileName = obj.optString("fileName", "$packId.mochypck"),

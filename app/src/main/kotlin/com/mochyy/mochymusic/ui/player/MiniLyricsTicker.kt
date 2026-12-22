@@ -75,6 +75,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.first
 import kotlin.math.roundToInt
 import com.mochyy.mochymusic.ui.utils.AppMotion
 
@@ -455,9 +456,9 @@ private fun TickerLine(
     val viewport = remember { mutableFloatStateOf(0f) }
     val scroll = remember(entry) { mutableFloatStateOf(0f) }
 
-    val playingState = LocalPlayerConnection.current?.isPlaying?.collectAsState()
+    val playingState = LocalPlayerConnection.current?.isEffectivelyPlaying?.collectAsState()
     // the sideways slide follows the sweep for a word synced line and the clock for a lien synced one, critically damped so a sweep that jumps still glides
-    LaunchedEffect(entry, karaoke) {
+    LaunchedEffect(entry, karaoke, positionProvider, lineEndMs) {
         var value = 0f
         var velocity = 0f
         var lastMs = -1L
@@ -493,13 +494,20 @@ private fun TickerLine(
                 morph.cardLyricScroll = value
             }
             // rest when a short line doesn't overflow or playback is paused and settled instead of waking at 120 hz
-            if (settled && (!hasOverflow || playingState?.value == false)) {
+            if (settled && !hasOverflow) {
                 lastMs = -1L
-                kotlinx.coroutines.delay(180L)
+                snapshotFlow { viewport.floatValue > 0f && probe.textWidth > viewport.floatValue }.first { it }
+            } else if (settled && playingState?.value == false) {
+                lastMs = -1L
+                val width = viewport.floatValue
+                val textWidth = probe.textWidth
+                val resized = snapshotFlow { viewport.floatValue != width || probe.textWidth != textWidth }
+                if ((positionProvider as? PlaybackClock)?.awaitIfPaused(resized) != true) kotlinx.coroutines.delay(180L)
             }
         }
     }
 
+    val fadeCache = remember { TickerFadeCache() }
     Box(
         contentAlignment = Alignment.CenterStart,
         modifier = Modifier
@@ -519,12 +527,7 @@ private fun TickerLine(
                 val right = ((overflow - scroll.floatValue) / fade).coerceIn(0f, 1f)
                 val edge = (fade / size.width).coerceIn(0f, 0.5f)
                 drawRect(
-                    brush = Brush.horizontalGradient(
-                        0f to Color.Black.copy(alpha = 1f - left),
-                        edge to Color.Black,
-                        1f - edge to Color.Black,
-                        1f to Color.Black.copy(alpha = 1f - right),
-                    ),
+                    brush = fadeCache.brush(left, right, edge),
                     blendMode = BlendMode.DstIn,
                 )
             },
@@ -568,5 +571,34 @@ private fun TickerLine(
                 )
             }
         }
+    }
+}
+
+// caches the horizontal edge fade brush so scrolling tickers skip per frame gradient allocations
+private class TickerFadeCache {
+    private var lastLeft = Float.NaN
+    private var lastRight = Float.NaN
+    private var lastEdge = Float.NaN
+    private var cached: Brush? = null
+
+    fun brush(left: Float, right: Float, edge: Float): Brush {
+        val prev = cached
+        if (
+            prev != null &&
+            kotlin.math.abs(left - lastLeft) < 0.005f &&
+            kotlin.math.abs(right - lastRight) < 0.005f &&
+            kotlin.math.abs(edge - lastEdge) < 0.005f
+        ) {
+            return prev
+        }
+        lastLeft = left
+        lastRight = right
+        lastEdge = edge
+        return Brush.horizontalGradient(
+            0f to Color.Black.copy(alpha = 1f - left),
+            edge to Color.Black,
+            1f - edge to Color.Black,
+            1f to Color.Black.copy(alpha = 1f - right),
+        ).also { cached = it }
     }
 }

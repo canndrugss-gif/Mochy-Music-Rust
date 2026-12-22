@@ -126,7 +126,6 @@ private fun Modifier.heightPlus(height: Dp, extra: () -> Float): Modifier = layo
 
 @Composable
 internal fun PlayerBottomCardStack(
-    glassState: GlassState,
     progressProvider: () -> Float,
     deck: PlayerDeckState,
     transition: PlayerPageTransition,
@@ -148,6 +147,7 @@ internal fun PlayerBottomCardStack(
 
     val density = LocalDensity.current
     val scope = rememberCoroutineScope()
+    val haptics = com.mochyy.mochymusic.ui.component.LocalMochyHaptics.current
 
     val lyricsViewModel: LyricsScreenViewModel = hiltViewModel()
     val mediaMetadata by playerConnection.mediaMetadata.collectAsState()
@@ -155,7 +155,7 @@ internal fun PlayerBottomCardStack(
         mediaMetadata?.let(lyricsViewModel::ensureLyricsLoaded)
     }
 
-    val lyricsEntity by playerConnection.currentLyrics.collectAsState(initial = null)
+    val lyricsEntity = playerConnection.currentLyrics.collectAsState().value?.takeIf { it.id == mediaMetadata?.id }
     // the queue in play order with the current song's place in it, the player's index is a different number once shuffled and showed a next song that wasn't the one about to play
     val queue by playerConnection.queueSnapshot.collectAsState()
 
@@ -285,6 +285,7 @@ internal fun PlayerBottomCardStack(
                         val shouldFlip = abs(dragAccum) >= flipDistancePx * 0.35f || velProgress > 1.8f
                         val prevFront = deck.frontIndex
                         if (shouldFlip) {
+                            haptics.play(com.mochyy.mochymusic.ui.component.HapticCue.TICK)
                             deck.frontIndex = 1 - deck.frontIndex
                         }
                         val signedVel = if (prevFront == 0) velProgress else -velProgress
@@ -301,11 +302,17 @@ internal fun PlayerBottomCardStack(
                     }
                 }
             }
-            .pointerInput(onLongPress) {
+            .pointerInput(onLongPress, haptics) {
                 detectTapGestures(
-                    onLongPress = { onLongPress() },
+                    onLongPress = {
+                        haptics.play(com.mochyy.mochymusic.ui.component.HapticCue.LONG_PRESS)
+                        onLongPress()
+                    },
                     // whichever card is in front not the flip alone, with a page open the deck reorders itself and tapping the card on top has to open that card
-                    onTap = { onOpen(if (queueFrontness() >= 0.5f) PlayerPage.QUEUE else PlayerPage.LYRICS) },
+                    onTap = {
+                        haptics.play(com.mochyy.mochymusic.ui.component.HapticCue.TAP)
+                        onOpen(if (queueFrontness() >= 0.5f) PlayerPage.QUEUE else PlayerPage.LYRICS)
+                    },
                 )
             }
     ) {
