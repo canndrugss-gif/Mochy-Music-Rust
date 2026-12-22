@@ -348,7 +348,7 @@ fun ArtistScreen(
                 .glassRoot(glassState, isActive = { morph.value > 0.01f })
         ) {
             ArtistBanner(
-                photoUrl = photo?.resize(1200, 1200),
+                photoUrl = photo?.resize(800, 800),
                 stillUrl = appleStill,
                 motionUrl = header?.motionUrl?.takeIf { opened && showBackgroundVideo },
                 playMotion = { opened && atRest && !obscured.value },
@@ -358,8 +358,10 @@ fun ArtistScreen(
                 background = background,
             )
 
-            BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
-                val screenWidth = maxWidth
+            val screenWidth = with(androidx.compose.ui.platform.LocalDensity.current) {
+                androidx.compose.ui.platform.LocalWindowInfo.current.containerSize.width.toDp()
+            }
+            Box(modifier = Modifier.fillMaxSize()) {
                 LazyColumn(
                     state = lazyListState,
                     contentPadding = LocalPlayerAwareWindowInsets.current.only(WindowInsetsSides.Bottom).asPaddingValues(),
@@ -505,6 +507,20 @@ fun ArtistScreen(
                                         val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
                                         clipboard.setPrimaryClip(ClipData.newPlainText(linkLabel, link))
                                         Toast.makeText(context, R.string.link_copied, Toast.LENGTH_SHORT).show()
+                                    }
+                                }
+                                com.mochyy.mochymusic.ui.screens.social.rememberProfileShare(
+                                    kind = "artist",
+                                    ref = viewModel.artistId.takeIf { it.startsWith("UC") },
+                                    title = name,
+                                    cover = page?.artist?.thumbnail,
+                                )?.let { share ->
+                                    ArtistMenuItem(
+                                        text = stringResource(if (share.isOn) R.string.social_remove_from_profile else R.string.social_show_on_profile),
+                                        icon = if (share.isOn) R.drawable.remove else R.drawable.person,
+                                    ) {
+                                        dismiss()
+                                        share.toggle()
                                     }
                                 }
                             },
