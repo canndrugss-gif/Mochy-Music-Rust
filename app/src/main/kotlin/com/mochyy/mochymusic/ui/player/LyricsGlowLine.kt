@@ -25,6 +25,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.withFrameMillis
@@ -43,6 +44,7 @@ import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.layer.drawLayer
+import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.rememberGraphicsLayer
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithContent
@@ -179,7 +181,6 @@ fun LyricsGlowLine(
     state: LyricsLineState,
     blurStage: Int,
     positionProvider: () -> Long,
-    accentColor: Color,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     subLine: String? = null,
@@ -304,8 +305,8 @@ fun LyricsGlowLine(
     val rowCoords = remember { arrayOfNulls<androidx.compose.ui.layout.LayoutCoordinates>(1) }
     val tapPadPx = with(androidx.compose.ui.platform.LocalDensity.current) { LyricsTapPadH.toPx() }
 
-    // a derived flag reading waveAmplitudeState.value, so the fade doesn't recompose the line on every frame
-    val waveLingers by remember(waveAmplitudeState) { derivedStateOf { waveAmplitudeState.value > 0.01f } }
+    // match HiddenCopyAlpha so lit and boosted layers stay allocated until softLightLine stops drawing the lit copy, preventing active->past flicker
+    val waveLingers by remember(waveAmplitudeState) { derivedStateOf { waveAmplitudeState.value > HiddenCopyAlpha } }
     val sweepActive = !words.isNullOrEmpty() && (state == LyricsLineState.ACTIVE || waveLingers)
     val karaokeActive = sweepActive && leadText.isNotEmpty()
     val litOrLingering = state == LyricsLineState.ACTIVE || waveLingers
@@ -568,7 +569,7 @@ private val RubyLineHeight = 13.sp
 // extra height for every text line to fit the reading, set through line height so wrapped lines get it too
 private const val RubyHeadroomSp = 14f
 
-/** Gap between the lyric's baseline and its reading. Small on purpose — they read as one unit. */
+/** Gap between the lyric's baseline and its reading. Small on purpose - they read as one unit. */
 private const val RubyBaselineGapPx = 2f
 
 // line height style that opens the gap on the correct side of the glyphs
@@ -920,11 +921,22 @@ half4 main(float2 coord) {
 """
 
 
+// unit width dst in gradient reused on every karaoke frame to avoid per frame brush allocations
+private val KaraokeEdgeFadePaint = android.graphics.Paint().apply {
+    shader = android.graphics.LinearGradient(
+        0f, 0f, 1f, 0f,
+        android.graphics.Color.BLACK,
+        android.graphics.Color.TRANSPARENT,
+        android.graphics.Shader.TileMode.CLAMP,
+    )
+    xfermode = android.graphics.PorterDuffXfermode(android.graphics.PorterDuff.Mode.DST_IN)
+}
+
 // where the sweep is for a caller that has to follow it, written from draw so reading it costs nothing
 internal class SweepProbe {
     /** The sweep's x in the text's own coordinates, 0 before it starts. */
     var headX = 0f
-    var textWidth = 0f
+    var textWidth by mutableFloatStateOf(0f)
 }
 
 @Composable
@@ -1076,33 +1088,43 @@ internal fun KaraokeSweepText(
                             }
                             val toX = headX + EdgeLeadPx * flow
 
-                            sung.rewind()
-                            for (line in 0..headLine) {
-                                var left = layout.getLineLeft(line) - reach
-                                var right = layout.getLineRight(line) + reach
-                                // the head's own line is lit from where it starts up to the head
-                                if (line == headLine && headOffset < len) {
-                                    if (rtl) left = maxOf(toX, left) else right = minOf(toX, right)
+                            // use hardware scissor clip rects instead of a path clip so skia allocates zero msaa stencils per lyric line
+                            if (headLine > 0) {
+                                clipRect(
+                                    left = -reach,
+                                    top = topOf(0),
+                                    right = size.width + reach,
+                                    bottom = bottomOf(headLine - 1),
+                                ) {
+                                    this@drawWithContent.drawContent()
                                 }
-                                if (right > left) {
-                                    sung.addRect(Rect(left, topOf(line), right, bottomOf(line)))
+                            }
+                            var headLeft = layout.getLineLeft(headLine) - reach
+                            var headRight = layout.getLineRight(headLine) + reach
+                            if (headOffset < len) {
+                                if (rtl) headLeft = maxOf(toX, headLeft) else headRight = minOf(toX, headRight)
+                            }
+                            if (headRight > headLeft) {
+                                clipRect(
+                                    left = headLeft,
+                                    top = lineTop,
+                                    right = headRight,
+                                    bottom = lineBottom,
+                                ) {
+                                    this@drawWithContent.drawContent()
                                 }
                             }
 
-                            clipPath(sung) { this@drawWithContent.drawContent() }
-
                             if (headOffset < len) {
-                                drawRect(
-                                    brush = Brush.horizontalGradient(
-                                        0f to Color.Black,
-                                        1f to Color.Transparent,
-                                        startX = fromX,
-                                        endX = toX,
-                                    ),
-                                    topLeft = Offset(minOf(fromX, toX), lineTop),
-                                    size = Size(kotlin.math.abs(toX - fromX), lineBottom - lineTop),
-                                    blendMode = BlendMode.DstIn,
-                                )
+                                val native = drawContext.canvas.nativeCanvas
+                                val span = toX - fromX
+                                if (kotlin.math.abs(span) > 0.001f) {
+                                    val saved = native.save()
+                                    native.translate(fromX, lineTop)
+                                    native.scale(span, lineBottom - lineTop)
+                                    native.drawRect(0f, 0f, 1f, 1f, KaraokeEdgeFadePaint)
+                                    native.restoreToCount(saved)
+                                }
                             }
                         },
                 )
@@ -1357,6 +1379,10 @@ private fun rememberBackingExpand(
             lastSec = sec
             val offWindow = sec < firstStart - BackingLeadInSec - 0.25 || sec > lastEnd + BackingTailSec + 0.25
             // rest backing lines that are closed and out of range or paused instead of waking at 120 hz
+            if (!changed && paused && (positionProvider as? PlaybackClock)?.awaitIfPaused() == true) {
+                lastSec = Double.NaN
+                continue
+            }
             if (!changed && (offWindow || (paused && state.floatValue <= 0f))) {
                 val waitMs = if (!paused && sec < firstStart - BackingLeadInSec - 0.25) {
                     ((firstStart - BackingLeadInSec - 0.2 - sec) * 1000.0).toLong().coerceIn(32L, 180L)
@@ -1379,8 +1405,12 @@ private fun smoothstep(t: Float): Float {
 }
 
 // compiled once for every line: each line sets all its uniforms right before it builds its effect
-private var sharedBloomShader: Any? = null
-private var sharedLegacyShader: Any? = null
+internal val sharedBloomShader: Any? by lazy {
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) createAgslShader(BloomAgsl) else null
+}
+internal val sharedLegacyShader: Any? by lazy {
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) createAgslShader(LegacyWaveAgsl) else null
+}
 
 /** Style 1: the bloom pass. Skipped (no render effect at all) whenever nothing is glowing. */
 @Suppress("NewApi")
@@ -1394,13 +1424,7 @@ internal fun rememberBloomModifier(
     bleed: androidx.compose.ui.unit.Dp = MotionBleed,
     pixelScale: Float = 1f,
 ): Modifier {
-    val shader = remember {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            sharedBloomShader ?: createAgslShader(BloomAgsl).also { sharedBloomShader = it }
-        } else {
-            null
-        }
-    }
+    val shader = sharedBloomShader
     if (shader == null) return Modifier
 
     val cache = remember(highBloom, pixelScale) { WaveEffectCache() }
@@ -1483,13 +1507,7 @@ internal fun glowAround(centreX: Float, spanPx: Float, top: Float, bottom: Float
 @Suppress("NewApi")
 @Composable
 internal fun Modifier.sweepBloom(highBloom: Boolean, head: androidx.compose.ui.unit.Density.() -> SweepHeadGeometry?): Modifier {
-    val shader = remember {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            sharedBloomShader ?: createAgslShader(BloomAgsl).also { sharedBloomShader = it }
-        } else {
-            null
-        }
-    } ?: return this
+    val shader = sharedBloomShader ?: return this
     val cache = remember { WaveEffectCache() }
     return graphicsLayer {
         val at = head()
@@ -1532,13 +1550,7 @@ internal fun rememberLegacyWaveModifier(
     pixelScale: Float = 1f,
 ): Modifier {
 
-    val shader = remember {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            sharedLegacyShader ?: createAgslShader(LegacyWaveAgsl).also { sharedLegacyShader = it }
-        } else {
-            null
-        }
-    }
+    val shader = sharedLegacyShader
     if (shader == null) return Modifier
 
     val cache = remember(highBloom, pixelScale) { WaveEffectCache() }
@@ -1934,7 +1946,11 @@ private fun rememberKaraokeHead(
                     180L
                 }
                 lastFrameNanos = -1L
-                kotlinx.coroutines.delay(waitMs)
+                if (paused && (positionProvider as? PlaybackClock)?.awaitIfPaused() == true) {
+                    lastPosSec = Double.NaN
+                } else {
+                    kotlinx.coroutines.delay(waitMs)
+                }
             }
         }
     }
